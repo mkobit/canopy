@@ -184,7 +184,8 @@ const legacyErrorMessage = (error: Readonly<CliError.CliError>, root: CommandVie
     case 'MissingArgument':
     case 'UnexpectedArgument':
     case 'UserError':
-    case 'ShowHelp': {
+    case 'ShowHelp':
+    case 'ValidationError': {
       return error.message;
     }
   }
