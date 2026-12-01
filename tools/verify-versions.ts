@@ -126,6 +126,21 @@ const occurrencesByDependency: Readonly<Record<string, readonly DependencyOccurr
 })();
 /* eslint-enable functional/prefer-immutable-types, functional/immutable-data */
 
+const bannedDependencies = new Set(['playwright', '@playwright/test']);
+const bannedOccurrences = allOccurrences.filter((occurrence) =>
+  bannedDependencies.has(occurrence.dependencyName),
+);
+
+if (bannedOccurrences.length > 0) {
+  // eslint-disable-next-line functional/no-loop-statements -- logging error details requires iteration
+  for (const occurrence of bannedOccurrences) {
+    console.error(
+      `Error: Banned dependency "${occurrence.dependencyName}" found in ${occurrence.filePath} (${occurrence.section}). Use Bun.WebView instead.`,
+    );
+  }
+  process.exit(1);
+}
+
 const driftedEntries = Object.entries(occurrencesByDependency).filter(
   ([, occurrences]) => new Set(occurrences.map((occurrence) => occurrence.version)).size > 1,
 );

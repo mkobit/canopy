@@ -256,8 +256,6 @@ export default tseslint.config(
             '^EdgeProps', // xyflow edge props
             '^NodeProps', // xyflow node props
             '^Connection$', // xyflow Connection
-            '^Page$', // Playwright Page fixture (e2e helper function params)
-            '^Locator$', // Playwright Locator (e2e helper function params)
             '^Effect', // Effect.Effect, Effect.Layer, etc. (Effect TS framework types)
             '^Layer', // Layer.Layer (Effect TS framework types)
             '^Context', // Context.Tag (Effect TS framework types)
@@ -430,7 +428,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['eslint.config.mjs', 'apps/web/vite.config.ts', 'apps/web/playwright.config.ts'],
+    files: ['eslint.config.mjs', 'apps/web/vite.config.ts'],
     rules: {
       // Configuration entrypoints run factories and initialize shared test ports when loaded.
       'unicorn/no-top-level-side-effects': 'off',

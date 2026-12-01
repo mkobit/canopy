@@ -11,7 +11,7 @@
     "dev:demo": "VITE_CANOPY_DEMO_SEED=true vite",
     "typecheck": "tsc -p tsconfig.check.json",
     "test": "bun test ./src --preload ./src/test/setup.ts",
-    "test:e2e": "playwright test",
+    "test:e2e": "bun test ./e2e/*.e2e.ts",
     "storybook": "STORYBOOK_DISABLE_TELEMETRY=1 storybook dev -p 6006 --host 127.0.0.1",
     "build-storybook": "STORYBOOK_DISABLE_TELEMETRY=1 storybook build -o .storybook-static"
   },
@@ -42,7 +42,6 @@
   "devDependencies": {
     "@bytecodealliance/jco": "^1.42.0",
     "@happy-dom/global-registrator": "^21.0.4",
-    "@playwright/test": "^1.65.1",
     "@storybook/react": "^10.6.7",
     "@storybook/react-vite": "^10.6.7",
     "@tailwindcss/postcss": "^4.3.5",

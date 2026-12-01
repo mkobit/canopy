@@ -12,8 +12,7 @@ coverage/
 .beads-credential-key
 .beads.gate.lock
 
-# Playwright
-playwright-report/
+# Test artifacts
 test-results/
 .worktrees/
 .eslintcache
