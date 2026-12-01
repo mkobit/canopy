@@ -12,7 +12,7 @@ function checkCommandString(command: string): string | undefined {
   const matched = subCommands
     .map((sub) => sub.trim())
     .filter(Boolean)
-    .map((sub) => sub.match(/^(npm|npx|node)(?:\s|$)/))
+    .map((sub) => /^(npm|npx|node)(?:\s|$)/.exec(sub))
     .find(Boolean);
 
   return matched?.[1];

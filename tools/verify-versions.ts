@@ -27,7 +27,7 @@ const cleanVersion = (version: string): string => version.replace(/^[\^~]/, '');
 
 // Verify Bun
 const packageBunVersion = packageJson.engines?.bun;
-const miseBunMatch = miseToml.match(/^bun\s*=\s*["']?([^"'\n]+)["']?/m);
+const miseBunMatch = /^bun\s*=\s*["']?([^"'\n]+)["']?/m.exec(miseToml);
 
 if (!packageBunVersion) {
   console.error('Error: "engines.bun" not found in package.json');
@@ -48,8 +48,8 @@ if (cleanVersion(packageBunVersion) !== cleanVersion(miseBunVersion)) {
 }
 
 // Verify Beads
-const miseBeadsMatch = miseToml.match(
-  /["']?(?:github:gastownhall\/)?beads["']?\s*=\s*["']?([^"'\n]+)["']?/,
+const miseBeadsMatch = /["']?(?:github:gastownhall\/)?beads["']?\s*=\s*["']?([^"'\n]+)["']?/.exec(
+  miseToml,
 );
 
 if (!miseBeadsMatch) {

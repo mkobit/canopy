@@ -88,7 +88,7 @@ export function analyzeUnindexedImportsInFile(
   function visit(node: ts.Node): void {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const specifier = node.moduleSpecifier.text;
-      const match = specifier.match(CROSS_PACKAGE_SUBPATH_REGEX);
+      const match = CROSS_PACKAGE_SUBPATH_REGEX.exec(specifier);
       if (match) {
         const pkgName = match[1];
         const line = sourceFile.getLineAndCharacterOfPosition(node.getStart()).line + 1;
@@ -118,7 +118,7 @@ export function rewriteUnindexedImportsInContent(content: string): {
   function visit(node: ts.Node): void {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const specifier = node.moduleSpecifier.text;
-      const match = specifier.match(CROSS_PACKAGE_SUBPATH_REGEX);
+      const match = CROSS_PACKAGE_SUBPATH_REGEX.exec(specifier);
       if (match) {
         const pkgName = match[1];
         const suggested = `@canopy/${pkgName}`;

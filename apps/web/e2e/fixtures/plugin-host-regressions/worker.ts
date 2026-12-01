@@ -15,8 +15,6 @@ import {
 
 hardenGuestWorkerScope(globalThis);
 
-type FixtureInput = Readonly<{ mode?: string }>;
-
 const modeFromInput = (inputJson: string): string => {
   const parsedResult = fromThrowable<unknown>(() => JSON.parse(inputJson));
   if (
@@ -66,6 +64,7 @@ const makeRemoteDispatch =
   };
 
 const fixtureGuest = async (hostBindings: WasmHostBindings, inputJson: string): Promise<string> => {
+  type FixtureInput = Readonly<{ mode?: string }>;
   const input: FixtureInput = { mode: modeFromInput(inputJson) };
   if (input.mode === 'hang') {
     // Deliberately non-yielding. The browser-side deadline must terminate the

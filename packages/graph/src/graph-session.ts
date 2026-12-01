@@ -108,8 +108,6 @@ const DEFAULT_PRINCIPAL_ID = asPrincipalId('principal:local');
 const DEFAULT_READ_TIMEOUT_MS = 5000;
 const MAX_PENDING_WAITERS = 1000;
 
-type WaiterSettle = (result: Result<ReadGraphResult, ReadConsistencyError>) => boolean;
-
 function resolveCommitBatchId(events: readonly GraphEvent[]): Result<BatchId, CommitError> {
   if (events.some((event) => (event.batchId as string | undefined) === '')) {
     return error({ kind: 'batch', message: 'Event batchId must not be empty' });
@@ -238,6 +236,7 @@ function createWaiterRegistry(
     timeoutMs: number,
   ) => Promise<Result<ReadGraphResult, ReadConsistencyError>>;
 }> {
+  type WaiterSettle = (result: Result<ReadGraphResult, ReadConsistencyError>) => boolean;
   const waiterSeqsCell = {
     current: new Map<number, CommitSeq>() as ReadonlyMap<number, CommitSeq>,
   };
