@@ -72,6 +72,17 @@ async function addInlineProperty(
   }
 }
 
+async function addStatusPropertyReference(form: WebViewLocator): Promise<void> {
+  const label = 'tasks/status (text)';
+  await form.getByRole('button', { name: 'Reference PropertyType' }).click();
+  await form.locator('option', { hasText: label }).waitForAttached();
+  await form
+    .locator('div.border.rounded-md.bg-gray-50')
+    .last()
+    .locator('select')
+    .selectOption({ label });
+}
+
 async function createNodeTypes(page: WebViewPage): Promise<void> {
   // 5. Create the Project and Task NodeTypes inside the tasks namespace.
   const nodeTypeForm = page.locator('form', {
@@ -81,8 +92,7 @@ async function createNodeTypes(page: WebViewPage): Promise<void> {
   await nodeTypeForm.getByLabel('Name').fill('Project');
   await addInlineProperty(nodeTypeForm, 'name', { required: true });
   await addInlineProperty(nodeTypeForm, 'description');
-  await nodeTypeForm.getByRole('button', { name: 'Reference PropertyType' }).click();
-  await nodeTypeForm.locator('option', { hasText: 'tasks/status (text)' }).waitForAttached();
+  await addStatusPropertyReference(nodeTypeForm);
   await nodeTypeForm.getByRole('button', { name: 'Create NodeType' }).click();
   const projectItem = page.locator('li', { hasText: 'Project' });
   await projectItem.waitForVisible();
@@ -93,7 +103,7 @@ async function createNodeTypes(page: WebViewPage): Promise<void> {
   await addInlineProperty(nodeTypeForm, 'priority', { valueKind: 'number' });
   await addInlineProperty(nodeTypeForm, 'dueDate', { valueKind: 'plain-date' });
   await addInlineProperty(nodeTypeForm, 'description');
-  await nodeTypeForm.getByRole('button', { name: 'Reference PropertyType' }).click();
+  await addStatusPropertyReference(nodeTypeForm);
   await nodeTypeForm.getByRole('button', { name: 'Create NodeType' }).click();
   const taskItem = page.locator('li', { hasText: 'Task' });
   await taskItem.waitForVisible();

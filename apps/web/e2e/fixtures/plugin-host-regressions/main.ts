@@ -73,7 +73,6 @@ const createTrackedWorker = (): TrackedWorker => {
             token: '*',
             payloadJson: JSON.stringify({
               id: 'late-message-node',
-              type: 'fixture:regression',
               properties: {},
             }),
           },

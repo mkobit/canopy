@@ -119,7 +119,6 @@ const fixtureGuest = async (hostBindings: WasmHostBindings, inputJson: string): 
     guestToken,
     JSON.stringify({
       id: `fixture-${input.mode ?? 'unknown'}`,
-      type: 'fixture:regression',
       properties: { mode: input.mode ?? 'unknown' },
     }),
   );

@@ -114,11 +114,15 @@ const buildFixture = (
       ['entryPoint', pluginId],
     ]),
   );
+  const manifest =
+    fixtureCase === 'raw-only'
+      ? { capabilities: manifestCapabilities, entrypoint: 'system:renderer:markdown' }
+      : { capabilities: manifestCapabilities };
   const pluginProperties = new Map<string, PropertyValue>(
     guestId === undefined
-      ? [['manifest', JSON.stringify({ capabilities: manifestCapabilities })]]
+      ? [['manifest', JSON.stringify(manifest)]]
       : [
-          ['manifest', JSON.stringify({ capabilities: manifestCapabilities })],
+          ['manifest', JSON.stringify(manifest)],
           ['workerGuestId', guestId],
         ],
   );
