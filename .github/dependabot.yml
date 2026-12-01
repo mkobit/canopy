@@ -40,7 +40,6 @@ updates:
           - 'fake-indexeddb'
           - 'electron'
           - 'fast-check'
-          - '@playwright/test'
       react-and-ui:
         patterns:
           - 'react'

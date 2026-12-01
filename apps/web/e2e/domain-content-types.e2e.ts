@@ -1,27 +1,25 @@
-import { test, expect, type Locator, type Page } from '@playwright/test';
+import { describe, expect, test } from 'bun:test';
 import { type InlinePropertyOptions } from './test-helpers';
+import { runWithPage, type WebViewLocator, type WebViewPage } from './webview-harness';
 
-async function createAndOpenGraph(page: Page): Promise<void> {
+async function createAndOpenGraph(page: WebViewPage): Promise<void> {
   // 1. Create a fresh graph and open it.
   await page.goto('/');
-  page.on('dialog', async (dialog) => {
-    if (dialog.type() === 'prompt') {
-      await dialog.accept('Domain Content Types E2E Graph');
-    } else if (dialog.type() === 'confirm') {
-      await dialog.accept();
-    }
+  await page.setDialogHandler({
+    promptText: 'Domain Content Types E2E Graph',
+    acceptConfirm: true,
   });
   await page.getByRole('button', { name: 'Create Graph' }).click();
   const graphCard = page.locator('text=Domain Content Types E2E Graph');
-  await expect(graphCard).toBeVisible();
+  await graphCard.waitForVisible();
   await graphCard.click();
-  await expect(page).toHaveURL(/\/graph\/[a-f0-9-]+/);
+  await page.waitForUrl(/\/graph\/[a-f0-9-]+/);
 }
 
-async function createNamespacesAndStatusPropertyType(page: Page): Promise<void> {
+async function createNamespacesAndStatusPropertyType(page: WebViewPage): Promise<void> {
   // 2. Navigate to the Schema section and create the `tasks` and `contacts` namespaces.
   await page.getByRole('link', { name: 'Schema' }).click();
-  await expect(page).toHaveURL(/\/graph\/[a-f0-9-]+\/schema$/);
+  await page.waitForUrl(/\/graph\/[a-f0-9-]+\/schema$/);
 
   // Create the tasks namespace
   await page.getByLabel('Name').fill('tasks');
@@ -31,7 +29,7 @@ async function createNamespacesAndStatusPropertyType(page: Page): Promise<void> 
   const tasksLink = page
     .locator('a')
     .filter({ has: page.getByRole('heading', { name: 'tasks', exact: true }) });
-  await expect(tasksLink).toBeVisible();
+  await tasksLink.waitForVisible();
 
   // Create the contacts namespace
   await page.getByLabel('Name').fill('contacts');
@@ -41,12 +39,12 @@ async function createNamespacesAndStatusPropertyType(page: Page): Promise<void> 
   const contactsLink = page
     .locator('a')
     .filter({ has: page.getByRole('heading', { name: 'contacts', exact: true }) });
-  await expect(contactsLink).toBeVisible();
+  await contactsLink.waitForVisible();
 
   // 3. Open the `tasks` namespace.
   await tasksLink.click();
-  await expect(page).toHaveURL(/\/graph\/[a-f0-9-]+\/schema\/tasks$/);
-  await expect(page.getByRole('heading', { name: 'tasks' })).toBeVisible();
+  await page.waitForUrl(/\/graph\/[a-f0-9-]+\/schema\/tasks$/);
+  await page.getByRole('heading', { name: 'tasks' }).waitForVisible();
 
   // 4. Create the shared `status` PropertyType.
   const propertyTypeForm = page.locator('form', {
@@ -55,11 +53,11 @@ async function createNamespacesAndStatusPropertyType(page: Page): Promise<void> 
   await propertyTypeForm.getByLabel('Name').fill('status');
   await propertyTypeForm.getByLabel('Value kind').selectOption('text');
   await propertyTypeForm.getByRole('button', { name: 'Create PropertyType' }).click();
-  await expect(page.locator('li', { hasText: 'status' })).toBeVisible();
+  await page.locator('li', { hasText: 'status' }).waitForVisible();
 }
 
 async function addInlineProperty(
-  form: Locator,
+  form: WebViewLocator,
   name: string,
   options: InlinePropertyOptions = {},
 ): Promise<void> {
@@ -74,7 +72,7 @@ async function addInlineProperty(
   }
 }
 
-async function createNodeTypes(page: Page): Promise<void> {
+async function createNodeTypes(page: WebViewPage): Promise<void> {
   // 5. Create the Project and Task NodeTypes inside the tasks namespace.
   const nodeTypeForm = page.locator('form', {
     has: page.getByRole('heading', { name: 'New NodeType' }),
@@ -84,11 +82,11 @@ async function createNodeTypes(page: Page): Promise<void> {
   await addInlineProperty(nodeTypeForm, 'name', { required: true });
   await addInlineProperty(nodeTypeForm, 'description');
   await nodeTypeForm.getByRole('button', { name: 'Reference PropertyType' }).click();
-  await expect(nodeTypeForm.locator('option', { hasText: 'tasks/status (text)' })).toBeAttached();
+  await nodeTypeForm.locator('option', { hasText: 'tasks/status (text)' }).waitForAttached();
   await nodeTypeForm.getByRole('button', { name: 'Create NodeType' }).click();
   const projectItem = page.locator('li', { hasText: 'Project' });
-  await expect(projectItem).toBeVisible();
-  await expect(projectItem).toContainText('3 properties');
+  await projectItem.waitForVisible();
+  await projectItem.waitForText('3 properties');
 
   await nodeTypeForm.getByLabel('Name').fill('Task');
   await addInlineProperty(nodeTypeForm, 'title', { required: true });
@@ -98,36 +96,36 @@ async function createNodeTypes(page: Page): Promise<void> {
   await nodeTypeForm.getByRole('button', { name: 'Reference PropertyType' }).click();
   await nodeTypeForm.getByRole('button', { name: 'Create NodeType' }).click();
   const taskItem = page.locator('li', { hasText: 'Task' });
-  await expect(taskItem).toBeVisible();
-  await expect(taskItem).toContainText('5 properties');
+  await taskItem.waitForVisible();
+  await taskItem.waitForText('5 properties');
 
   // 6. Navigate to contacts namespace and create Person NodeType.
   await page.getByRole('link', { name: 'Schema' }).click();
-  await expect(page).toHaveURL(/\/graph\/[a-f0-9-]+\/schema$/);
+  await page.waitForUrl(/\/graph\/[a-f0-9-]+\/schema$/);
   await page
     .locator('a')
     .filter({ has: page.getByRole('heading', { name: 'contacts', exact: true }) })
     .click();
-  await expect(page).toHaveURL(/\/graph\/[a-f0-9-]+\/schema\/contacts$/);
+  await page.waitForUrl(/\/graph\/[a-f0-9-]+\/schema\/contacts$/);
 
   await nodeTypeForm.getByLabel('Name').fill('Person');
   await addInlineProperty(nodeTypeForm, 'name', { required: true });
   await addInlineProperty(nodeTypeForm, 'email');
   await nodeTypeForm.getByRole('button', { name: 'Create NodeType' }).click();
   const personItem = page.locator('li', { hasText: 'Person' });
-  await expect(personItem).toBeVisible();
-  await expect(personItem).toContainText('2 properties');
+  await personItem.waitForVisible();
+  await personItem.waitForText('2 properties');
 }
 
-async function createEdgeTypes(page: Page): Promise<void> {
+async function createEdgeTypes(page: WebViewPage): Promise<void> {
   // 7. Navigate back to tasks namespace to create EdgeTypes.
   await page.getByRole('link', { name: 'Schema' }).click();
-  await expect(page).toHaveURL(/\/graph\/[a-f0-9-]+\/schema$/);
+  await page.waitForUrl(/\/graph\/[a-f0-9-]+\/schema$/);
   await page
     .locator('a')
     .filter({ has: page.getByRole('heading', { name: 'tasks', exact: true }) })
     .click();
-  await expect(page).toHaveURL(/\/graph\/[a-f0-9-]+\/schema\/tasks$/);
+  await page.waitForUrl(/\/graph\/[a-f0-9-]+\/schema\/tasks$/);
 
   const edgeTypeForm = page.locator('form', {
     has: page.getByRole('heading', { name: 'New EdgeType' }),
@@ -141,51 +139,50 @@ async function createEdgeTypes(page: Page): Promise<void> {
   await targetTypesBox.getByLabel('tasks/Project').check();
   await edgeTypeForm.getByRole('button', { name: 'Create EdgeType' }).click();
   const belongsToItem = page.locator('li', { hasText: 'belongs_to' });
-  await expect(belongsToItem).toBeVisible();
-  await expect(belongsToItem.locator('p.font-mono')).not.toContainText('any -> any');
+  await belongsToItem.waitForVisible();
+  const monoText = await belongsToItem.locator('p.font-mono').textContent();
+  expect(monoText ?? '').not.toContain('any -> any');
 
   // 9. Create the assigned_to EdgeType: tasks/Task -> any (loose coupling).
-  // Leave target types unchecked to maintain domain boundary independence.
   await edgeTypeForm.getByLabel('Name', { exact: true }).fill('assigned_to');
   await sourceTypesBox.getByLabel('tasks/Task').check();
   await edgeTypeForm.getByRole('button', { name: 'Create EdgeType' }).click();
-  const assignedToItem = page.locator('li', { hasText: 'assigned_to' });
-  await expect(assignedToItem).toBeVisible();
+  await page.locator('li', { hasText: 'assigned_to' }).waitForVisible();
 }
 
-async function instantiateTaskNode(page: Page): Promise<void> {
+async function instantiateTaskNode(page: WebViewPage): Promise<void> {
   // 10. Instantiate a real Task node via the New Node dialog.
   await page.getByRole('button', { name: 'New Node' }).click();
   const newNodeDialog = page.getByRole('dialog');
   await newNodeDialog.locator('select').selectOption({ label: 'Task' });
   await newNodeDialog.getByLabel('title *').fill('Write the domain content types e2e test');
-  await expect(newNodeDialog.getByLabel('status')).toBeVisible();
-  await expect(newNodeDialog.getByLabel('priority')).toBeVisible();
-  await expect(newNodeDialog.getByLabel('dueDate')).toBeVisible();
-  await expect(newNodeDialog.getByLabel('description')).toBeVisible();
+  await newNodeDialog.getByLabel('status').waitForVisible();
+  await newNodeDialog.getByLabel('priority').waitForVisible();
+  await newNodeDialog.getByLabel('dueDate').waitForVisible();
+  await newNodeDialog.getByLabel('description').waitForVisible();
   await newNodeDialog.getByRole('button', { name: 'Create' }).click();
-  await expect(page).toHaveURL(/\/graph\/[a-f0-9-]+\/node\/[a-f0-9-]+/);
+  await page.waitForUrl(/\/graph\/[a-f0-9-]+\/node\/[a-f0-9-]+/);
 }
 
-async function cleanUpGraph(page: Page): Promise<void> {
+async function cleanUpGraph(page: WebViewPage): Promise<void> {
   // 11. Clean up: delete the test graph.
   await page.getByRole('link', { name: 'Database' }).click();
-  await expect(page).toHaveURL('/');
+  await page.waitForUrl('/');
   const card = page.locator('.group', { hasText: 'Domain Content Types E2E Graph' });
   await card.hover();
   await card.getByRole('button').click();
-  await expect(page.locator('text=Domain Content Types E2E Graph')).toHaveCount(0);
+  await page.locator('text=Domain Content Types E2E Graph').waitForCount(0);
 }
 
-test.describe('domain content types (canopy-goi)', () => {
-  test('dogfoods the Schema UI to author Task/Project/Person and instantiate a Task', async ({
-    page,
-  }) => {
-    await createAndOpenGraph(page);
-    await createNamespacesAndStatusPropertyType(page);
-    await createNodeTypes(page);
-    await createEdgeTypes(page);
-    await instantiateTaskNode(page);
-    await cleanUpGraph(page);
-  });
+describe('domain content types (canopy-goi)', () => {
+  test('dogfoods the Schema UI to author Task/Project/Person and instantiate a Task', async () => {
+    await runWithPage(async (page) => {
+      await createAndOpenGraph(page);
+      await createNamespacesAndStatusPropertyType(page);
+      await createNodeTypes(page);
+      await createEdgeTypes(page);
+      await instantiateTaskNode(page);
+      await cleanUpGraph(page);
+    });
+  }, 60_000);
 });

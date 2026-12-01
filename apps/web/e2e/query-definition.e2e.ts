@@ -1,43 +1,38 @@
-import { test, expect, type Locator, type Page } from '@playwright/test';
+import { describe, test } from 'bun:test';
 import { type InlinePropertyOptions } from './test-helpers';
+import { runWithPage, type WebViewLocator, type WebViewPage } from './webview-harness';
 
-async function createAndOpenGraph(page: Page): Promise<void> {
+async function createAndOpenGraph(page: WebViewPage): Promise<void> {
   // 1. Create a fresh graph and open it.
   await page.goto('/');
-  page.on('dialog', async (dialog) => {
-    if (dialog.type() === 'prompt') {
-      await dialog.accept('Query Definition E2E Graph');
-    } else if (dialog.type() === 'confirm') {
-      await dialog.accept();
-    }
-  });
+  await page.setDialogHandler({ promptText: 'Query Definition E2E Graph', acceptConfirm: true });
   await page.getByRole('button', { name: 'Create Graph' }).click();
   const graphCard = page.locator('text=Query Definition E2E Graph');
-  await expect(graphCard).toBeVisible();
+  await graphCard.waitForVisible();
   await graphCard.click();
-  await expect(page).toHaveURL(/\/graph\/[a-f0-9-]+/);
+  await page.waitForUrl(/\/graph\/[a-f0-9-]+/);
 }
 
-async function createCadenceNamespace(page: Page): Promise<void> {
+async function createCadenceNamespace(page: WebViewPage): Promise<void> {
   // 2. Navigate to the Schema section and create the `cadence` namespace.
   await page.getByRole('link', { name: 'Schema' }).click();
-  await expect(page).toHaveURL(/\/graph\/[a-f0-9-]+\/schema$/);
+  await page.waitForUrl(/\/graph\/[a-f0-9-]+\/schema$/);
   await page.getByLabel('Name').fill('cadence');
   await page.getByLabel('Kind').selectOption('user');
   await page.getByRole('button', { name: 'Create namespace' }).click();
   const namespaceLink = page
     .locator('a')
     .filter({ has: page.getByRole('heading', { name: 'cadence', exact: true }) });
-  await expect(namespaceLink).toBeVisible();
+  await namespaceLink.waitForVisible();
 
   // 3. Open the `cadence` namespace.
   await namespaceLink.click();
-  await expect(page).toHaveURL(/\/graph\/[a-f0-9-]+\/schema\/cadence$/);
-  await expect(page.getByRole('heading', { name: 'cadence' })).toBeVisible();
+  await page.waitForUrl(/\/graph\/[a-f0-9-]+\/schema\/cadence$/);
+  await page.getByRole('heading', { name: 'cadence' }).waitForVisible();
 }
 
 async function addInlineProperty(
-  form: Locator,
+  form: WebViewLocator,
   name: string,
   options: InlinePropertyOptions = {},
 ): Promise<void> {
@@ -52,7 +47,7 @@ async function addInlineProperty(
   }
 }
 
-async function createCadenceActionNodeType(page: Page): Promise<void> {
+async function createCadenceActionNodeType(page: WebViewPage): Promise<void> {
   const nodeTypeForm = page.locator('form', {
     has: page.getByRole('heading', { name: 'New NodeType' }),
   });
@@ -65,11 +60,11 @@ async function createCadenceActionNodeType(page: Page): Promise<void> {
   await addInlineProperty(nodeTypeForm, 'description');
   await nodeTypeForm.getByRole('button', { name: 'Create NodeType' }).click();
   const cadenceActionItem = page.locator('li', { hasText: 'CadenceAction' });
-  await expect(cadenceActionItem).toBeVisible();
-  await expect(cadenceActionItem).toContainText('3 properties');
+  await cadenceActionItem.waitForVisible();
+  await cadenceActionItem.waitForText('3 properties');
 }
 
-async function instantiateNodes(page: Page): Promise<void> {
+async function instantiateNodes(page: WebViewPage): Promise<void> {
   // 5. Instantiate a real Query Definition node.
   await page.getByRole('button', { name: 'New Node' }).click();
   const newQueryDialog = page.getByRole('dialog');
@@ -77,12 +72,12 @@ async function instantiateNodes(page: Page): Promise<void> {
   await newQueryDialog.getByLabel('name *').fill('All Nodes Query');
   await newQueryDialog.getByLabel('definition *').fill('{"type":"all-nodes"}');
   await newQueryDialog.getByRole('button', { name: 'Create' }).click();
-  await expect(page).toHaveURL(/\/graph\/[a-f0-9-]+\/node\/[a-f0-9-]+/);
+  await page.waitForUrl(/\/graph\/[a-f0-9-]+\/node\/[a-f0-9-]+/);
 
-  // Extract the Query Definition node's own ID from its detail-page URL.
-  const queryNodeUrlMatch = /\/node\/([a-f0-9-]+)$/.exec(page.url());
+  const currentUrl = await page.currentUrl();
+  const queryNodeUrlMatch = /\/node\/([a-f0-9-]+)$/.exec(currentUrl);
   if (!queryNodeUrlMatch) {
-    throw new Error(`Could not extract Query Definition node ID from URL: ${page.url()}`);
+    throw new Error(`Could not extract Query Definition node ID from URL: ${currentUrl}`);
   }
   const queryNodeId = queryNodeUrlMatch[1];
   if (queryNodeId === undefined) {
@@ -94,35 +89,33 @@ async function instantiateNodes(page: Page): Promise<void> {
   const newActionDialog = page.getByRole('dialog');
   await newActionDialog.locator('select').selectOption({ label: 'CadenceAction' });
   await newActionDialog.getByLabel('actionKind *').fill('rerun-query');
-  await expect(newActionDialog.getByLabel('target')).toBeVisible();
+  await newActionDialog.getByLabel('target').waitForVisible();
   await newActionDialog.getByLabel('target').fill(queryNodeId);
-  await expect(newActionDialog.getByLabel('description')).toBeVisible();
+  await newActionDialog.getByLabel('description').waitForVisible();
   await newActionDialog.getByRole('button', { name: 'Create' }).click();
-  await expect(page).toHaveURL(/\/graph\/[a-f0-9-]+\/node\/[a-f0-9-]+/);
+  await page.waitForUrl(/\/graph\/[a-f0-9-]+\/node\/[a-f0-9-]+/);
 
-  // Round-trip check: the created CadenceAction's raw property data shows
-  // `target` holding the exact Query Definition node ID.
-  await expect(page.locator('[data-node-id]')).toContainText(queryNodeId);
+  await page.locator('[data-node-id]').waitForText(queryNodeId);
 }
 
-async function cleanUpGraph(page: Page): Promise<void> {
+async function cleanUpGraph(page: WebViewPage): Promise<void> {
   // 7. Clean up: delete the test graph.
   await page.getByRole('link', { name: 'Database' }).click();
-  await expect(page).toHaveURL('/');
+  await page.waitForUrl('/');
   const card = page.locator('.group', { hasText: 'Query Definition E2E Graph' });
   await card.hover();
   await card.getByRole('button').click();
-  await expect(page.locator('text=Query Definition E2E Graph')).toHaveCount(0);
+  await page.locator('text=Query Definition E2E Graph').waitForCount(0);
 }
 
-test.describe('QueryDefinition instantiation UI path (canopy-2qu)', () => {
-  test('allows creating a QueryDefinition instance and referencing it in a CadenceAction', async ({
-    page,
-  }) => {
-    await createAndOpenGraph(page);
-    await createCadenceNamespace(page);
-    await createCadenceActionNodeType(page);
-    await instantiateNodes(page);
-    await cleanUpGraph(page);
-  });
+describe('QueryDefinition instantiation UI path (canopy-2qu)', () => {
+  test('allows creating a QueryDefinition instance and referencing it in a CadenceAction', async () => {
+    await runWithPage(async (page) => {
+      await createAndOpenGraph(page);
+      await createCadenceNamespace(page);
+      await createCadenceActionNodeType(page);
+      await instantiateNodes(page);
+      await cleanUpGraph(page);
+    });
+  }, 60_000);
 });
