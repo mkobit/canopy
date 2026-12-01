@@ -775,10 +775,8 @@ const createPage = (baseUrl: string): WebViewPage => {
     currentUrl,
     waitForUrl: async (expected, timeoutMs = 10_000) => {
       const target =
-        typeof expected === 'string'
-          ? expected.startsWith('http')
-            ? expected
-            : `${baseUrl}${expected}`
+        typeof expected === 'string' && !expected.startsWith('http')
+          ? `${baseUrl}${expected}`
           : expected;
       await pollUntil(
         currentUrl,
