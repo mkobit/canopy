@@ -17,11 +17,6 @@ export type WasmRenderedBlockProperties = Readonly<{
   fallback: React.ReactNode;
 }>;
 
-type RenderState =
-  | Readonly<{ status: 'pending' }>
-  | Readonly<{ status: 'ok'; html: string }>
-  | Readonly<{ status: 'error'; error: string; errorKind: WasmRenderErrorKind }>;
-
 // De-duplicate failure logging so a broken plugin logs once per key, not per frame.
 const loggedFailures = new Set<string>();
 const logRenderFailureOnce = (key: string, error: string): void => {
@@ -43,6 +38,10 @@ const WasmRenderInner: React.FC<WasmRenderedBlockProperties & Readonly<{ cacheKe
   fallback,
   cacheKey,
 }) => {
+  type RenderState =
+    | Readonly<{ status: 'pending' }>
+    | Readonly<{ status: 'ok'; html: string }>
+    | Readonly<{ status: 'error'; error: string; errorKind: WasmRenderErrorKind }>;
   const [state, setState] = useState<RenderState>(() => {
     const cached = getCachedRender(cacheKey);
     return cached === undefined ? { status: 'pending' } : { status: 'ok', html: cached };

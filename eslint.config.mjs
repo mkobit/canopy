@@ -65,6 +65,8 @@ export default tseslint.config(
     },
     rules: {
       'prettier/prettier': 'error',
+      // New formatting rule in @stylistic/eslint-plugin v6; conflicts with Prettier and not yet in eslint-config-prettier
+      '@stylistic/list-style': 'off',
     },
   },
 
@@ -404,6 +406,7 @@ export default tseslint.config(
       'unicorn/max-nested-calls': 'off', // Too restrictive for test suites and schema definitions
       'unicorn/prefer-await': 'off', // Conflicts with functional/no-try-statements since await requires try-catch
       'unicorn/no-declarations-before-early-exit': 'off', // Conflicts with React Hook rules which require calling hooks before early exits
+      'unicorn/prefer-options-parameter': 'off', // Breaks exported API signatures such as validateNode(graph, node, mode, previousNode)
     },
   },
 

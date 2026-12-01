@@ -4,8 +4,6 @@ import { createInMemoryEventStore } from '@canopy/storage';
 import { intersectCapabilities } from '@canopy/plugin-host';
 import { executeSandboxedGuestPluginInWorker } from '../../../src/components/renderers/execute-wasm-render-worker';
 
-type Listener = EventListenerOrEventListenerObject;
-
 type WorkerStats = Readonly<{
   activeListeners: number;
   terminated: boolean;
@@ -15,6 +13,7 @@ type WorkerStats = Readonly<{
 type TrackedWorker = Readonly<{ worker: Worker; stats: WorkerStats }>;
 
 const createTrackedWorker = (): TrackedWorker => {
+  type Listener = EventListenerOrEventListenerObject;
   const worker = new Worker(new URL('worker.ts', import.meta.url), {
     type: 'module',
     name: 'plugin-host-regression-worker',
@@ -91,14 +90,13 @@ const createTrackedWorker = (): TrackedWorker => {
   return { worker, stats };
 };
 
-type WorkerResult = Readonly<{
-  ok: boolean;
-  value?: string;
-  category?: string;
-  message?: string;
-}>;
-
 const run = async (): Promise<void> => {
+  type WorkerResult = Readonly<{
+    ok: boolean;
+    value?: string;
+    category?: string;
+    message?: string;
+  }>;
   const graphId = asGraphId('plugin-host-regressions-graph');
   const eventLogStore = createInMemoryEventStore();
   const session = createGraphSession(

@@ -20,8 +20,8 @@ function readConfiguredVersions(): Readonly<{
 }> {
   const miseToml = fs.readFileSync(miseTomlPath, 'utf8');
 
-  const miseBeadsMatch = miseToml.match(
-    /["']?(?:github:gastownhall\/)?beads["']?\s*=\s*["']?([^"'\n]+)["']?/,
+  const miseBeadsMatch = /["']?(?:github:gastownhall\/)?beads["']?\s*=\s*["']?([^"'\n]+)["']?/.exec(
+    miseToml,
   );
   const beadsVersion = miseBeadsMatch?.[1] ?? 'unknown';
 

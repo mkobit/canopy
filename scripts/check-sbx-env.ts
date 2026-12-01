@@ -2,16 +2,14 @@ import { readFileSync, existsSync } from 'node:fs';
 
 const kitSpecFile = '.sbx/kit/spec.yaml';
 
-type PackageConfig = Readonly<{
-  packageManager?: string;
-  engines?: Readonly<{ bun?: string }>;
-}>;
-
-type MiseConfig = Readonly<{
-  tools?: Readonly<Record<string, string>>;
-}>;
-
 function checkToolchainParity(): boolean {
+  type MiseConfig = Readonly<{
+    tools?: Readonly<Record<string, string>>;
+  }>;
+  type PackageConfig = Readonly<{
+    packageManager?: string;
+    engines?: Readonly<{ bun?: string }>;
+  }>;
   const miseFile = 'mise.toml';
   const packageFile = 'package.json';
 
@@ -51,7 +49,7 @@ function checkToolchainParity(): boolean {
     return false;
   }
 
-  const kitBunMatch = rawKit.match(/bun@([0-9]+\.[0-9]+\.[0-9]+)/);
+  const kitBunMatch = /bun@([0-9]+\.[0-9]+\.[0-9]+)/.exec(rawKit);
   if (!kitBunMatch?.[1]) {
     process.stderr.write(
       `${kitSpecFile} does not declare an explicit bun version (expected bun@<semver>)\n`,
@@ -67,8 +65,8 @@ function checkToolchainParity(): boolean {
   }
 
   if (miseBeads) {
-    const kitBeadsMatch = rawKit.match(
-      /(?:github:gastownhall\/beads|beads)@([0-9]+\.[0-9]+\.[0-9]+)/,
+    const kitBeadsMatch = /(?:github:gastownhall\/beads|beads)@([0-9]+\.[0-9]+\.[0-9]+)/.exec(
+      rawKit,
     );
     if (!kitBeadsMatch?.[1]) {
       process.stderr.write(
