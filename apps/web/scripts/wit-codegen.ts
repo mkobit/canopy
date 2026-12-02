@@ -1,8 +1,171 @@
 import { spawn, build } from 'bun';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
 
-import { type PluginConfig, type ConfigSchema } from './plugin-config.js';
+import { type ConfigSchema, type PluginConfig } from './plugin-config.js';
+
+interface CodegenCache {
+  readonly version: 1;
+  readonly hash: string;
+}
+
+export interface WitCodegenOptions {
+  readonly cwd?: string;
+  readonly witPath?: string;
+  readonly runCommandFn?: (cmd: readonly string[]) => Promise<void>;
+  readonly bundleFn?: (plugin: PluginConfig, entrypointPath: string, outDir: string) => Promise<void>;
+}
+
+const CACHE_VERSION = 1;
+const CACHE_RELATIVE_PATH = 'src/plugin/types/.wit-codegen-cache.json';
+
+function normalizePath(pathValue: string): string {
+  return pathValue.replaceAll('\\', '/');
+}
+
+function collectFilesRecursively(dirPath: string): readonly string[] {
+  if (!existsSync(dirPath)) {
+    return [];
+  }
+  const entries = readdirSync(dirPath, { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries) {
+    const fullPath = resolve(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...collectFilesRecursively(fullPath));
+    } else if (entry.isFile()) {
+      files.push(fullPath);
+    }
+  }
+  return files;
+}
+
+export function getBundledJsName(entrypoint: string): string {
+  const entrypointBasename = entrypoint.split('/').pop() ?? 'guest.ts';
+  return entrypointBasename.replace(/\.ts$/, '.js');
+}
+
+export function getWorldSlug(world: string): string {
+  return world.split('/').pop() ?? world;
+}
+
+function buildExcludedOutputPaths(cwd: string, config: ConfigSchema): ReadonlySet<string> {
+  const excluded = new Set<string>();
+  for (const plugin of config.plugins) {
+    const outDir = resolve(cwd, plugin.outDir);
+    const bundledJsName = getBundledJsName(plugin.entrypoint);
+    excluded.add(normalizePath(resolve(outDir, bundledJsName)));
+    excluded.add(normalizePath(resolve(outDir, 'plugin.wasm')));
+    excluded.add(normalizePath(resolve(outDir, 'plugin-node.json')));
+  }
+  return excluded;
+}
+
+function buildExcludedOutputPrefixes(cwd: string, config: ConfigSchema): readonly string[] {
+  const prefixes = [normalizePath(resolve(cwd, 'src/plugin/types')) + '/'];
+  for (const plugin of config.plugins) {
+    const outDir = resolve(cwd, plugin.outDir);
+    prefixes.push(normalizePath(resolve(outDir, 'transpiled')) + '/');
+  }
+  return prefixes;
+}
+
+export function collectWitCodegenInputFiles(
+  cwd: string,
+  witPath: string,
+  config: ConfigSchema,
+): readonly string[] {
+  const excludedFiles = buildExcludedOutputPaths(cwd, config);
+  const excludedPrefixes = buildExcludedOutputPrefixes(cwd, config);
+
+  const pluginDir = resolve(cwd, 'src/plugin');
+  const pluginFiles = collectFilesRecursively(pluginDir).filter((absPath) => {
+    const normalized = normalizePath(absPath);
+    if (excludedFiles.has(normalized)) {
+      return false;
+    }
+    return !excludedPrefixes.some((prefix) => normalized.startsWith(prefix));
+  });
+
+  const staticInputs = [
+    witPath,
+    resolve(cwd, 'plugins.config.json'),
+    resolve(cwd, 'scripts/plugin-config.ts'),
+    resolve(cwd, 'scripts/wit-codegen.ts'),
+  ].filter((absPath) => existsSync(absPath));
+
+  const allInputs = [...new Set([...staticInputs, ...pluginFiles])];
+  allInputs.sort((a, b) => normalizePath(relative(cwd, a)).localeCompare(normalizePath(relative(cwd, b))));
+  return allInputs;
+}
+
+export function computeFilesHash(cwd: string, filePaths: readonly string[]): string {
+  const hash = createHash('sha256');
+  const sorted = [...filePaths].sort((a, b) =>
+    normalizePath(relative(cwd, a)).localeCompare(normalizePath(relative(cwd, b))),
+  );
+  for (const absPath of sorted) {
+    const relPath = normalizePath(relative(cwd, absPath));
+    hash.update(relPath);
+    hash.update('\0');
+    hash.update(readFileSync(absPath));
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+export function hasAllWitCodegenOutputs(cwd: string, config: ConfigSchema): boolean {
+  for (const plugin of config.plugins) {
+    const worldSlug = getWorldSlug(plugin.world);
+    const typesDir = resolve(cwd, 'src/plugin/types', worldSlug);
+    if (!existsSync(typesDir) || !statSync(typesDir).isDirectory() || readdirSync(typesDir).length === 0) {
+      return false;
+    }
+
+    const outDir = resolve(cwd, plugin.outDir);
+    const bundledJsPath = resolve(outDir, getBundledJsName(plugin.entrypoint));
+    const wasmPath = resolve(outDir, 'plugin.wasm');
+    const transpiledEntryPath = resolve(outDir, 'transpiled/plugin.js');
+
+    if (!existsSync(bundledJsPath) || !existsSync(wasmPath) || !existsSync(transpiledEntryPath)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function readCachedHash(cachePath: string): string | undefined {
+  if (!existsSync(cachePath)) {
+    return undefined;
+  }
+  try {
+    const raw = readFileSync(cachePath, 'utf8');
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      'version' in parsed &&
+      'hash' in parsed &&
+      parsed.version === CACHE_VERSION &&
+      typeof parsed.hash === 'string'
+    ) {
+      return parsed.hash;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeCachedHash(cachePath: string, hash: string): void {
+  mkdirSync(dirname(cachePath), { recursive: true });
+  const payload: CodegenCache = {
+    version: CACHE_VERSION,
+    hash,
+  };
+  writeFileSync(cachePath, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+}
 
 async function runCommand(cmd: readonly string[]): Promise<void> {
   console.log(`Running: ${cmd.join(' ')}`);
@@ -16,97 +179,120 @@ async function runCommand(cmd: readonly string[]): Promise<void> {
   }
 }
 
-async function main(): Promise<void> {
-  try {
-    const cwd = process.cwd();
-    const configPath = resolve(cwd, 'plugins.config.json');
-    console.log(`Reading plugins config from: ${configPath}`);
-    const configContent = readFileSync(configPath, 'utf8');
-    const config = JSON.parse(configContent) as ConfigSchema;
+async function defaultBundlePlugin(
+  plugin: PluginConfig,
+  entrypointPath: string,
+  outDir: string,
+): Promise<void> {
+  const bundledJsPath = resolve(outDir, getBundledJsName(plugin.entrypoint));
+  console.log(`Bundling guest TypeScript plugin ${plugin.name} into ${bundledJsPath}...`);
+  const buildResult = await build({
+    entrypoints: [entrypointPath],
+    outdir: outDir,
+    target: 'browser',
+    format: 'esm',
+    external: [
+      'canopy:graph/draft-session',
+      'canopy:graph/plugin-manifest',
+      'canopy:graph/plugin-lifecycle',
+      'canopy:graph/wizard-execution',
+      'canopy:graph/plugin',
+    ],
+  });
 
-    const unifiedWitPath = resolve(cwd, '../../packages/plugin-host/schema-baselines/plugin.wit');
-
-    for (const plugin of config.plugins) {
-      console.log(`\n--- Compiling Plugin: ${plugin.name} ---`);
-
-      // 1. Generate types for this plugin's world. The unified WIT file holds
-      // host and guest worlds, so `jco types` must be scoped with `-n <world>`.
-      const worldSlug = plugin.world.split('/').pop() ?? plugin.world;
-      await runCommand([
-        'bunx',
-        'jco',
-        'types',
-        unifiedWitPath,
-        '-n',
-        plugin.world,
-        '-o',
-        `./src/plugin/types/${worldSlug}`,
-      ]);
-
-      const entrypointPath = resolve(cwd, plugin.entrypoint);
-      const outDir = resolve(cwd, plugin.outDir);
-
-      // Determine bundled JS name (replace .ts extension of entrypoint with .js in outDir)
-      const entrypointBasename = plugin.entrypoint.split('/').pop() ?? 'guest.ts';
-      const bundledJsName = entrypointBasename.replace(/\.ts$/, '.js');
-      const bundledJsPath = resolve(outDir, bundledJsName);
-      const wasmPath = resolve(outDir, 'plugin.wasm');
-      const transpiledDir = resolve(outDir, 'transpiled');
-
-      // 2. Bundle guest TS using Bun.build into ESM JS
-      console.log(`Bundling guest TypeScript plugin ${plugin.name} into ${bundledJsPath}...`);
-      const buildResult = await build({
-        entrypoints: [entrypointPath],
-        outdir: outDir,
-        target: 'browser',
-        format: 'esm',
-        external: [
-          'canopy:graph/draft-session',
-          'canopy:graph/plugin-manifest',
-          'canopy:graph/plugin-lifecycle',
-          'canopy:graph/wizard-execution',
-          'canopy:graph/plugin',
-        ],
-      });
-
-      if (!buildResult.success) {
-        console.error(buildResult.logs);
-        throw new Error(`Failed to bundle guest TypeScript plugin: ${plugin.name}`);
-      }
-
-      // 3. Compile the bundled JS into a WASM Component
-      await runCommand([
-        'bunx',
-        'jco',
-        'componentize',
-        bundledJsPath,
-        '--wit',
-        unifiedWitPath,
-        '-n',
-        plugin.world,
-        '-o',
-        wasmPath,
-      ]);
-
-      // 4. Transpile the WASM Component using custom instantiation
-      await runCommand([
-        'bunx',
-        'jco',
-        'transpile',
-        wasmPath,
-        '--instantiation',
-        '-o',
-        transpiledDir,
-      ]);
-
-      console.log(`Successfully completed compilation for ${plugin.name}.`);
-    }
-
-    console.log('\nWIT codegen and all plugin transpilation completed successfully.');
-  } catch (error) {
-    console.error('Error running WIT codegen build pipeline:', error);
-    process.exit(1);
+  if (!buildResult.success) {
+    console.error(buildResult.logs);
+    throw new Error(`Failed to bundle guest TypeScript plugin: ${plugin.name}`);
   }
 }
 
-void main();
+export async function runWitCodegen(options: WitCodegenOptions = {}): Promise<boolean> {
+  const cwd = options.cwd ?? process.cwd();
+  const configPath = resolve(cwd, 'plugins.config.json');
+  console.log(`Reading plugins config from: ${configPath}`);
+  const configContent = readFileSync(configPath, 'utf8');
+  const config = JSON.parse(configContent) as ConfigSchema;
+
+  const unifiedWitPath =
+    options.witPath ?? resolve(cwd, '../../packages/plugin-host/schema-baselines/plugin.wit');
+  const cachePath = resolve(cwd, CACHE_RELATIVE_PATH);
+
+  const inputFiles = collectWitCodegenInputFiles(cwd, unifiedWitPath, config);
+  const currentHash = computeFilesHash(cwd, inputFiles);
+  const cachedHash = readCachedHash(cachePath);
+
+  if (cachedHash === currentHash && hasAllWitCodegenOutputs(cwd, config)) {
+    console.log(`WIT codegen cache hit (${currentHash.slice(0, 12)}); skipping jco codegen.`);
+    return false;
+  }
+
+  const execCommand = options.runCommandFn ?? runCommand;
+  const bundlePlugin = options.bundleFn ?? defaultBundlePlugin;
+
+  for (const plugin of config.plugins) {
+    console.log(`\n--- Compiling Plugin: ${plugin.name} ---`);
+
+    // 1. Generate types for this plugin's world. The unified WIT file holds
+    // host and guest worlds, so `jco types` must be scoped with `-n <world>`.
+    const worldSlug = getWorldSlug(plugin.world);
+    await execCommand([
+      'bunx',
+      'jco',
+      'types',
+      unifiedWitPath,
+      '-n',
+      plugin.world,
+      '-o',
+      resolve(cwd, `src/plugin/types/${worldSlug}`),
+    ]);
+
+    const entrypointPath = resolve(cwd, plugin.entrypoint);
+    const outDir = resolve(cwd, plugin.outDir);
+
+    const bundledJsName = getBundledJsName(plugin.entrypoint);
+    const bundledJsPath = resolve(outDir, bundledJsName);
+    const wasmPath = resolve(outDir, 'plugin.wasm');
+    const transpiledDir = resolve(outDir, 'transpiled');
+
+    // 2. Bundle guest TS using Bun.build into ESM JS
+    await bundlePlugin(plugin, entrypointPath, outDir);
+
+    // 3. Compile the bundled JS into a WASM Component
+    await execCommand([
+      'bunx',
+      'jco',
+      'componentize',
+      bundledJsPath,
+      '--wit',
+      unifiedWitPath,
+      '-n',
+      plugin.world,
+      '-o',
+      wasmPath,
+    ]);
+
+    // 4. Transpile the WASM Component using custom instantiation
+    await execCommand([
+      'bunx',
+      'jco',
+      'transpile',
+      wasmPath,
+      '--instantiation',
+      '-o',
+      transpiledDir,
+    ]);
+
+    console.log(`Successfully completed compilation for ${plugin.name}.`);
+  }
+
+  writeCachedHash(cachePath, currentHash);
+  console.log('\nWIT codegen and all plugin transpilation completed successfully.');
+  return true;
+}
+
+if (import.meta.main) {
+  runWitCodegen().catch((error: unknown) => {
+    console.error('Error running WIT codegen build pipeline:', error);
+    process.exit(1);
+  });
+}
