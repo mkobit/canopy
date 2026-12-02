@@ -266,6 +266,7 @@ export default tseslint.config(
             '^DOMPurify', // DOMPurify instance type (mutable internals; dompurify)
             '^Worker', // Web Worker instance / Worker[] pool (mutable DOM class)
             '^MessageEvent', // Web Worker/postMessage event (mutable DOM class)
+            '^AbortSignal$', // Web AbortSignal instance (EventTarget with mutable listeners)
           ],
         },
       ],

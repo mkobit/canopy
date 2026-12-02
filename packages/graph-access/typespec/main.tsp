@@ -139,6 +139,7 @@ namespace Canopy.V0 {
     atCommitSeq?: CommitSeq;
     atTimestamp?: string;
     linearizable?: boolean;
+    timeoutMs?: uint32;
   }
 
   model CanopyV0EntityCasPrecondition {

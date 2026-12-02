@@ -195,428 +195,328 @@ function dependencyKeysFor(event: GraphEvent): readonly string[] {
   }
 }
 
-interface ApplyOutcome {
-  readonly graph: Graph;
-  readonly nodeMeta: ReadonlyMap<NodeId, EntityMergeMeta>;
-  readonly edgeMeta: ReadonlyMap<EdgeId, EntityMergeMeta>;
-  readonly touchedEntityIds: readonly (NodeId | EdgeId)[];
-}
-
-/**
-Graph-level metadata.modified/modifiedBy mirrors canonical projection
-exactly: replace-if-wins against whatever is already there. Because this is
-a plain running max over (timestamp, deviceId) pairs, it converges
-regardless of application order -- and correctly seeds from the incoming
-graph's own pre-existing metadata (e.g. from bootstrap), not from a
-merge-local marker.
-
-revision folds independently of the modified/modifiedBy timestamp-based
-isWins check above: it uses a commutative set-hash accumulator over EventId
-(see revision.ts), called unconditionally on every event this function is invoked for.
-The set-hash is order-independent and associative, so it converges to the identical
-value regardless of event arrival order -- and advances on every applied event,
-guaranteeing two commits within the same millisecond or out-of-order writes
-produce distinct revision tokens.
-*/
-function touchGraphMetadata(
-  graph: Graph,
-  event: GraphEvent,
-  nodes: ReadonlyMap<NodeId, Node>,
-  edges: ReadonlyMap<EdgeId, Edge>,
-): Graph {
+function updateTemporalMetadata(current: Graph['metadata'], event: GraphEvent): Graph['metadata'] {
   const isWins = lwwWins(
     { timestamp: event.timestamp, deviceId: event.deviceId, hlcTimestamp: event.hlcTimestamp },
     {
-      timestamp: graph.metadata.modified,
-      deviceId: graph.metadata.modifiedBy,
-      hlcTimestamp: graph.metadata.hlcTimestamp,
+      timestamp: current.modified,
+      deviceId: current.modifiedBy,
+      hlcTimestamp: current.hlcTimestamp,
     },
   );
+  if (!isWins) {
+    return current;
+  }
   return {
-    ...graph,
-    nodes,
-    edges,
-    revision: accumulateRevision(graph.revision, event.eventId),
-    metadata: isWins
-      ? {
-          ...graph.metadata,
-          modified: event.timestamp,
-          modifiedBy: event.deviceId,
-          ...(event.hlcTimestamp !== undefined && { hlcTimestamp: event.hlcTimestamp }),
-        }
-      : graph.metadata,
+    ...current,
+    modified: event.timestamp,
+    modifiedBy: event.deviceId,
+    ...(event.hlcTimestamp !== undefined && { hlcTimestamp: event.hlcTimestamp }),
   };
 }
 
-/**
-Applies a single event against working (graph, nodeMeta, edgeMeta), assuming
-its dependencies are already satisfied. Pure function, no mutation.
-*/
-function applyOneEvent(
-  graph: Graph,
+function computeNodeCreated(
+  nodes: ReadonlyMap<NodeId, Node>,
   nodeMeta: ReadonlyMap<NodeId, EntityMergeMeta>,
-  edgeMeta: ReadonlyMap<EdgeId, EntityMergeMeta>,
-  event: GraphEvent,
-): ApplyOutcome {
-  const result = applyOneEventInternal(graph, nodeMeta, edgeMeta, event);
-  const nextGraph = result.graph;
-  const nextIndexes = graph._indexes
-    ? incrementalUpdateIndexes(graph._indexes, event, graph, nextGraph)
-    : undefined;
-  return {
-    ...result,
-    graph: {
-      ...nextGraph,
-      _indexes: nextIndexes,
+  event: Extract<GraphEvent, Readonly<{ type: 'NodeCreated' }>>,
+): Readonly<{ node: Node; meta: EntityMergeMeta }> | undefined {
+  const meta =
+    nodeMeta.get(event.id) ??
+    (nodes.has(event.id)
+      ? { exists: true, tombstoned: false, propertyWriters: new Map() }
+      : emptyMeta());
+  if (meta.tombstoned || meta.exists) {
+    return undefined;
+  }
+
+  const propertyWriters = new Map<string, PropertyWriterStamp>();
+  const writerStamp = writerStampFromEvent(event);
+
+  for (const key of event.properties.keys()) {
+    propertyWriters.set(key, writerStamp);
+  }
+
+  const node: Node = {
+    id: event.id,
+    ...(event.shapeId !== undefined && { shape: event.shapeId }),
+    properties: event.properties,
+    metadata: {
+      created: event.timestamp,
+      modified: event.timestamp,
+      modifiedBy: event.deviceId,
+      ...(event.hlcTimestamp !== undefined && { hlcTimestamp: event.hlcTimestamp }),
     },
   };
+
+  return { node, meta: { exists: true, tombstoned: false, propertyWriters } };
 }
 
-// eslint-disable-next-line max-lines-per-function
-function applyOneEventInternal(
-  graph: Graph,
+function computeNodeUpdated(
+  nodes: ReadonlyMap<NodeId, Node>,
   nodeMeta: ReadonlyMap<NodeId, EntityMergeMeta>,
+  event: Extract<GraphEvent, Readonly<{ type: 'NodePropertiesUpdated' }>>,
+): Readonly<{ node: Node; meta: EntityMergeMeta }> | undefined {
+  const meta =
+    nodeMeta.get(event.id) ??
+    (nodes.has(event.id)
+      ? { exists: true, tombstoned: false, propertyWriters: new Map() }
+      : undefined);
+  const node = nodes.get(event.id);
+  if (!meta || !node || !meta.exists || meta.tombstoned) {
+    return undefined;
+  }
+
+  const propertyWriters = new Map(meta.propertyWriters);
+  const properties = new Map(node.properties);
+  const writerStamp = writerStampFromEvent(event);
+
+  for (const [key, value] of event.changes) {
+    const writer = propertyWriters.get(key);
+    if (!propertyWriterWins(event, writer)) {
+      continue;
+    }
+    properties.set(key, value);
+    propertyWriters.set(key, writerStamp);
+  }
+
+  const isTouchWins = lwwWins(
+    {
+      timestamp: event.timestamp,
+      deviceId: event.deviceId,
+      hlcTimestamp: event.hlcTimestamp,
+    },
+    {
+      timestamp: node.metadata.modified,
+      deviceId: node.metadata.modifiedBy,
+      hlcTimestamp: node.metadata.hlcTimestamp,
+    },
+  );
+
+  const updatedNode: Node = {
+    ...node,
+    properties,
+    metadata: isTouchWins
+      ? {
+          ...node.metadata,
+          modified: event.timestamp,
+          modifiedBy: event.deviceId,
+          ...(event.hlcTimestamp !== undefined && { hlcTimestamp: event.hlcTimestamp }),
+        }
+      : node.metadata,
+  };
+
+  return { node: updatedNode, meta: { ...meta, propertyWriters } };
+}
+
+function computeNodeDeleted(
+  nodes: ReadonlyMap<NodeId, Node>,
+  edges: ReadonlyMap<EdgeId, Edge>,
+  nodeMeta: ReadonlyMap<NodeId, EntityMergeMeta>,
+  event: Extract<GraphEvent, Readonly<{ type: 'NodeDeleted' }>>,
+): Readonly<{ meta: EntityMergeMeta; touchingEdgeIds: readonly EdgeId[] }> | undefined {
+  const meta =
+    nodeMeta.get(event.id) ??
+    (nodes.has(event.id)
+      ? { exists: true, tombstoned: false, propertyWriters: new Map() }
+      : undefined);
+  if (!meta || !meta.exists || meta.tombstoned) {
+    return undefined;
+  }
+
+  const touchingEdgeIds = new Set<EdgeId>();
+  for (const edge of edges.values()) {
+    if (edge.source === event.id || edge.target === event.id) {
+      touchingEdgeIds.add(edge.id);
+    }
+  }
+
+  return {
+    meta: { ...meta, tombstoned: true },
+    touchingEdgeIds: [...touchingEdgeIds],
+  };
+}
+
+function computeEdgeCreated(
+  nodes: ReadonlyMap<NodeId, Node>,
+  edges: ReadonlyMap<EdgeId, Edge>,
   edgeMeta: ReadonlyMap<EdgeId, EntityMergeMeta>,
+  event: Extract<GraphEvent, Readonly<{ type: 'EdgeCreated' }>>,
+): Readonly<{ edge?: Edge; meta: EntityMergeMeta }> | undefined {
+  const meta =
+    edgeMeta.get(event.id) ??
+    (edges.has(event.id)
+      ? { exists: true, tombstoned: false, propertyWriters: new Map() }
+      : emptyMeta());
+  if (meta.tombstoned || meta.exists) {
+    return undefined;
+  }
+  // Defensive: dependency tracking only proves the endpoints were ever
+  // created, not that they are still live. A dangling reference here
+  // means the endpoint was deleted before this (out-of-order) arrival.
+  if (!nodes.has(event.source) || !nodes.has(event.target)) {
+    return { meta: { exists: true, tombstoned: true, propertyWriters: new Map() } };
+  }
+
+  const propertyWriters = new Map<string, PropertyWriterStamp>();
+  const writerStamp = writerStampFromEvent(event);
+
+  for (const key of event.properties.keys()) {
+    propertyWriters.set(key, writerStamp);
+  }
+
+  const edge: Edge = {
+    id: event.id,
+    ...(event.shapeId !== undefined && { shape: event.shapeId }),
+    source: event.source,
+    target: event.target,
+    properties: event.properties,
+    metadata: {
+      created: event.timestamp,
+      modified: event.timestamp,
+      modifiedBy: event.deviceId,
+      ...(event.hlcTimestamp !== undefined && { hlcTimestamp: event.hlcTimestamp }),
+    },
+  };
+
+  return { edge, meta: { exists: true, tombstoned: false, propertyWriters } };
+}
+
+function computeEdgeUpdated(
+  edges: ReadonlyMap<EdgeId, Edge>,
+  edgeMeta: ReadonlyMap<EdgeId, EntityMergeMeta>,
+  event: Extract<GraphEvent, Readonly<{ type: 'EdgePropertiesUpdated' }>>,
+): Readonly<{ edge: Edge; meta: EntityMergeMeta }> | undefined {
+  const meta =
+    edgeMeta.get(event.id) ??
+    (edges.has(event.id)
+      ? { exists: true, tombstoned: false, propertyWriters: new Map() }
+      : undefined);
+  const edge = edges.get(event.id);
+  if (!meta || !edge || !meta.exists || meta.tombstoned) {
+    return undefined;
+  }
+
+  const propertyWriters = new Map(meta.propertyWriters);
+  const properties = new Map(edge.properties);
+  const writerStamp = writerStampFromEvent(event);
+
+  for (const [key, value] of event.changes) {
+    const writer = propertyWriters.get(key);
+    if (!propertyWriterWins(event, writer)) {
+      continue;
+    }
+    properties.set(key, value);
+    propertyWriters.set(key, writerStamp);
+  }
+
+  const isTouchWins = lwwWins(
+    {
+      timestamp: event.timestamp,
+      deviceId: event.deviceId,
+      hlcTimestamp: event.hlcTimestamp,
+    },
+    {
+      timestamp: edge.metadata.modified,
+      deviceId: edge.metadata.modifiedBy,
+      hlcTimestamp: edge.metadata.hlcTimestamp,
+    },
+  );
+
+  const updatedEdge: Edge = {
+    ...edge,
+    properties,
+    metadata: isTouchWins
+      ? {
+          ...edge.metadata,
+          modified: event.timestamp,
+          modifiedBy: event.deviceId,
+          ...(event.hlcTimestamp !== undefined && { hlcTimestamp: event.hlcTimestamp }),
+        }
+      : edge.metadata,
+  };
+
+  return { edge: updatedEdge, meta: { ...meta, propertyWriters } };
+}
+
+function computeEdgeDeleted(
+  edges: ReadonlyMap<EdgeId, Edge>,
+  edgeMeta: ReadonlyMap<EdgeId, EntityMergeMeta>,
+  event: Extract<GraphEvent, Readonly<{ type: 'EdgeDeleted' }>>,
+): EntityMergeMeta | undefined {
+  const meta =
+    edgeMeta.get(event.id) ??
+    (edges.has(event.id)
+      ? { exists: true, tombstoned: false, propertyWriters: new Map() }
+      : undefined);
+  return !meta || !meta.exists || meta.tombstoned ? undefined : { ...meta, tombstoned: true };
+}
+
+function isNodeEvent(
   event: GraphEvent,
-): ApplyOutcome {
+): event is Extract<
+  GraphEvent,
+  Readonly<{ type: 'NodeCreated' | 'NodePropertiesUpdated' | 'NodeDeleted' }>
+> {
   switch (event.type) {
-    case 'NodeCreated': {
-      const meta =
-        nodeMeta.get(event.id) ??
-        (graph.nodes.has(event.id)
-          ? { exists: true, tombstoned: false, propertyWriters: new Map() }
-          : emptyMeta());
-      if (meta.tombstoned || meta.exists) {
-        // Already deleted (arrived out of order) or duplicate create: no-op for entity state.
-        return {
-          graph: touchGraphMetadata(graph, event, graph.nodes, graph.edges),
-          nodeMeta,
-          edgeMeta,
-          touchedEntityIds: [],
-        };
-      }
-
-      const propertyWriters = new Map<string, PropertyWriterStamp>();
-      const writerStamp = writerStampFromEvent(event);
-
-      for (const key of event.properties.keys()) {
-        propertyWriters.set(key, writerStamp);
-      }
-
-      const node: Node = {
-        id: event.id,
-        ...(event.shapeId !== undefined && { shape: event.shapeId }),
-        properties: event.properties,
-        metadata: {
-          created: event.timestamp,
-          modified: event.timestamp,
-          modifiedBy: event.deviceId,
-          ...(event.hlcTimestamp !== undefined && { hlcTimestamp: event.hlcTimestamp }),
-        },
-      };
-
-      const newNodes = new Map(graph.nodes);
-
-      newNodes.set(node.id, node);
-      const newNodeMeta = new Map(nodeMeta);
-
-      newNodeMeta.set(event.id, { exists: true, tombstoned: false, propertyWriters });
-
-      return {
-        graph: touchGraphMetadata(graph, event, newNodes, graph.edges),
-        nodeMeta: newNodeMeta,
-        edgeMeta,
-        touchedEntityIds: [event.id],
-      };
-    }
-
-    case 'NodePropertiesUpdated': {
-      const meta =
-        nodeMeta.get(event.id) ??
-        (graph.nodes.has(event.id)
-          ? { exists: true, tombstoned: false, propertyWriters: new Map() }
-          : undefined);
-      const node = graph.nodes.get(event.id);
-      if (!meta || !node || !meta.exists || meta.tombstoned) {
-        return {
-          graph: touchGraphMetadata(graph, event, graph.nodes, graph.edges),
-          nodeMeta,
-          edgeMeta,
-          touchedEntityIds: [],
-        };
-      }
-
-      const propertyWriters = new Map(meta.propertyWriters);
-      const properties = new Map(node.properties);
-      const writerStamp = writerStampFromEvent(event);
-
-      for (const [key, value] of event.changes) {
-        const writer = propertyWriters.get(key);
-        if (!propertyWriterWins(event, writer)) {
-          continue;
-        }
-
-        properties.set(key, value);
-
-        propertyWriters.set(key, writerStamp);
-      }
-
-      const isTouchWins = lwwWins(
-        { timestamp: event.timestamp, deviceId: event.deviceId, hlcTimestamp: event.hlcTimestamp },
-        {
-          timestamp: node.metadata.modified,
-          deviceId: node.metadata.modifiedBy,
-          hlcTimestamp: node.metadata.hlcTimestamp,
-        },
-      );
-
-      const updatedNode: Node = {
-        ...node,
-        properties,
-        metadata: isTouchWins
-          ? {
-              ...node.metadata,
-              modified: event.timestamp,
-              modifiedBy: event.deviceId,
-              ...(event.hlcTimestamp !== undefined && { hlcTimestamp: event.hlcTimestamp }),
-            }
-          : node.metadata,
-      };
-
-      const newNodes = new Map(graph.nodes);
-
-      newNodes.set(event.id, updatedNode);
-      const newNodeMeta = new Map(nodeMeta);
-
-      newNodeMeta.set(event.id, { ...meta, propertyWriters });
-
-      return {
-        graph: touchGraphMetadata(graph, event, newNodes, graph.edges),
-        nodeMeta: newNodeMeta,
-        edgeMeta,
-        touchedEntityIds: [event.id],
-      };
-    }
-
+    case 'NodeCreated':
+    case 'NodePropertiesUpdated':
     case 'NodeDeleted': {
-      const meta =
-        nodeMeta.get(event.id) ??
-        (graph.nodes.has(event.id)
-          ? { exists: true, tombstoned: false, propertyWriters: new Map() }
-          : undefined);
-      if (!meta || !meta.exists || meta.tombstoned) {
-        return {
-          graph: touchGraphMetadata(graph, event, graph.nodes, graph.edges),
-          nodeMeta,
-          edgeMeta,
-          touchedEntityIds: [],
-        };
-      }
-
-      const newNodes = new Map(graph.nodes);
-
-      newNodes.delete(event.id);
-      const newNodeMeta = new Map(nodeMeta);
-
-      newNodeMeta.set(event.id, { ...meta, tombstoned: true });
-
-      // Cascade: remove and tombstone every edge touching this node.
-      const touchingEdges = [...graph.edges.values()].filter(
-        (edge) => edge.source === event.id || edge.target === event.id,
-      );
-      const newEdges = new Map(graph.edges);
-      const newEdgeMeta = new Map(edgeMeta);
-
-      for (const edge of touchingEdges) {
-        newEdges.delete(edge.id);
-        const existingEdgeMeta = newEdgeMeta.get(edge.id) ?? emptyMeta();
-
-        newEdgeMeta.set(edge.id, { ...existingEdgeMeta, tombstoned: true });
-      }
-
-      return {
-        graph: touchGraphMetadata(graph, event, newNodes, newEdges),
-        nodeMeta: newNodeMeta,
-        edgeMeta: newEdgeMeta,
-        touchedEntityIds: [event.id, ...touchingEdges.map((edge) => edge.id)],
-      };
+      return true;
     }
-
-    case 'EdgeCreated': {
-      const meta =
-        edgeMeta.get(event.id) ??
-        (graph.edges.has(event.id)
-          ? { exists: true, tombstoned: false, propertyWriters: new Map() }
-          : emptyMeta());
-      if (meta.tombstoned || meta.exists) {
-        return {
-          graph: touchGraphMetadata(graph, event, graph.nodes, graph.edges),
-          nodeMeta,
-          edgeMeta,
-          touchedEntityIds: [],
-        };
-      }
-      // Defensive: dependency tracking only proves the endpoints were ever
-      // created, not that they are still live. A dangling reference here
-      // means the endpoint was deleted before this (out-of-order) arrival.
-      if (!graph.nodes.has(event.source) || !graph.nodes.has(event.target)) {
-        const newEdgeMeta = new Map(edgeMeta);
-        newEdgeMeta.set(event.id, { exists: true, tombstoned: true, propertyWriters: new Map() });
-        return {
-          graph: touchGraphMetadata(graph, event, graph.nodes, graph.edges),
-          nodeMeta,
-          edgeMeta: newEdgeMeta,
-          touchedEntityIds: [],
-        };
-      }
-
-      const propertyWriters = new Map<string, PropertyWriterStamp>();
-      const writerStamp = writerStampFromEvent(event);
-
-      for (const key of event.properties.keys()) {
-        propertyWriters.set(key, writerStamp);
-      }
-
-      const edge: Edge = {
-        id: event.id,
-        ...(event.shapeId !== undefined && { shape: event.shapeId }),
-        source: event.source,
-        target: event.target,
-        properties: event.properties,
-        metadata: {
-          created: event.timestamp,
-          modified: event.timestamp,
-          modifiedBy: event.deviceId,
-          ...(event.hlcTimestamp !== undefined && { hlcTimestamp: event.hlcTimestamp }),
-        },
-      };
-
-      const newEdges = new Map(graph.edges);
-
-      newEdges.set(edge.id, edge);
-      const newEdgeMeta = new Map(edgeMeta);
-
-      newEdgeMeta.set(event.id, { exists: true, tombstoned: false, propertyWriters });
-
-      return {
-        graph: touchGraphMetadata(graph, event, graph.nodes, newEdges),
-        nodeMeta,
-        edgeMeta: newEdgeMeta,
-        touchedEntityIds: [event.id],
-      };
-    }
-
-    case 'EdgePropertiesUpdated': {
-      const meta =
-        edgeMeta.get(event.id) ??
-        (graph.edges.has(event.id)
-          ? { exists: true, tombstoned: false, propertyWriters: new Map() }
-          : undefined);
-      const edge = graph.edges.get(event.id);
-      if (!meta || !edge || !meta.exists || meta.tombstoned) {
-        return {
-          graph: touchGraphMetadata(graph, event, graph.nodes, graph.edges),
-          nodeMeta,
-          edgeMeta,
-          touchedEntityIds: [],
-        };
-      }
-
-      const propertyWriters = new Map(meta.propertyWriters);
-      const properties = new Map(edge.properties);
-      const writerStamp = writerStampFromEvent(event);
-
-      for (const [key, value] of event.changes) {
-        const writer = propertyWriters.get(key);
-        if (!propertyWriterWins(event, writer)) {
-          continue;
-        }
-
-        properties.set(key, value);
-
-        propertyWriters.set(key, writerStamp);
-      }
-
-      const isTouchWins = lwwWins(
-        { timestamp: event.timestamp, deviceId: event.deviceId, hlcTimestamp: event.hlcTimestamp },
-        {
-          timestamp: edge.metadata.modified,
-          deviceId: edge.metadata.modifiedBy,
-          hlcTimestamp: edge.metadata.hlcTimestamp,
-        },
-      );
-
-      const updatedEdge: Edge = {
-        ...edge,
-        properties,
-        metadata: isTouchWins
-          ? {
-              ...edge.metadata,
-              modified: event.timestamp,
-              modifiedBy: event.deviceId,
-              ...(event.hlcTimestamp !== undefined && { hlcTimestamp: event.hlcTimestamp }),
-            }
-          : edge.metadata,
-      };
-
-      const newEdges = new Map(graph.edges);
-
-      newEdges.set(event.id, updatedEdge);
-      const newEdgeMeta = new Map(edgeMeta);
-
-      newEdgeMeta.set(event.id, { ...meta, propertyWriters });
-
-      return {
-        graph: touchGraphMetadata(graph, event, graph.nodes, newEdges),
-        nodeMeta,
-        edgeMeta: newEdgeMeta,
-        touchedEntityIds: [event.id],
-      };
-    }
-
-    case 'EdgeDeleted': {
-      const meta =
-        edgeMeta.get(event.id) ??
-        (graph.edges.has(event.id)
-          ? { exists: true, tombstoned: false, propertyWriters: new Map() }
-          : undefined);
-      if (!meta || !meta.exists || meta.tombstoned) {
-        return {
-          graph: touchGraphMetadata(graph, event, graph.nodes, graph.edges),
-          nodeMeta,
-          edgeMeta,
-          touchedEntityIds: [],
-        };
-      }
-
-      const newEdges = new Map(graph.edges);
-
-      newEdges.delete(event.id);
-      const newEdgeMeta = new Map(edgeMeta);
-
-      newEdgeMeta.set(event.id, { ...meta, tombstoned: true });
-
-      return {
-        graph: touchGraphMetadata(graph, event, graph.nodes, newEdges),
-        nodeMeta,
-        edgeMeta: newEdgeMeta,
-        touchedEntityIds: [event.id],
-      };
-    }
-
+    case 'EdgeCreated':
+    case 'EdgePropertiesUpdated':
+    case 'EdgeDeleted':
     case 'WorkflowStarted':
     case 'WorkflowCompleted': {
-      return { graph, nodeMeta, edgeMeta, touchedEntityIds: [] };
-    }
-    default: {
-      return { graph, nodeMeta, edgeMeta, touchedEntityIds: [] };
+      return false;
     }
   }
 }
 
+function advanceIndexesForEvent(
+  input: Readonly<{
+    baseGraph: Graph;
+    indexes: NonNullable<Graph['_indexes']>;
+    event: GraphEvent;
+    metadata: Graph['metadata'];
+    revision: Graph['revision'];
+    nodes: ReadonlyMap<NodeId, Node>;
+    edges: ReadonlyMap<EdgeId, Edge>;
+    previousNode: Node | undefined;
+    previousEdge: Edge | undefined;
+  }>,
+): NonNullable<Graph['_indexes']> {
+  const emptyNodes: ReadonlyMap<NodeId, Node> = new Map();
+  const emptyEdges: ReadonlyMap<EdgeId, Edge> = new Map();
+  const nextGraph: Graph = {
+    ...input.baseGraph,
+    metadata: input.metadata,
+    revision: input.revision,
+    nodes: input.nodes,
+    edges: input.edges,
+    _indexes: input.indexes,
+  };
+  const previousGraph: Graph = {
+    ...input.baseGraph,
+    metadata: input.metadata,
+    revision: input.revision,
+    nodes:
+      input.previousNode === undefined
+        ? emptyNodes
+        : new Map([[input.previousNode.id, input.previousNode]]),
+    edges:
+      input.previousEdge === undefined
+        ? emptyEdges
+        : new Map([[input.previousEdge.id, input.previousEdge]]),
+    _indexes: input.indexes,
+  };
+  return incrementalUpdateIndexes(input.indexes, input.event, previousGraph, nextGraph);
+}
+
 function unmetDependencyKeysForEvent(
   event: GraphEvent,
-  graph: Graph,
+  nodes: ReadonlyMap<NodeId, Node>,
+  edges: ReadonlyMap<EdgeId, Edge>,
   nodeMeta: ReadonlyMap<NodeId, EntityMergeMeta>,
   edgeMeta: ReadonlyMap<EdgeId, EntityMergeMeta>,
   createdInGroup: ReadonlySet<string>,
@@ -634,8 +534,8 @@ function unmetDependencyKeysForEvent(
     const id = key.slice(separatorIndex + 1);
     const isSatisfied =
       kind === 'node'
-        ? (nodeMeta.get(id as NodeId)?.exists ?? graph.nodes.has(id as NodeId))
-        : (edgeMeta.get(id as EdgeId)?.exists ?? graph.edges.has(id as EdgeId));
+        ? (nodeMeta.get(id as NodeId)?.exists ?? nodes.has(id as NodeId))
+        : (edgeMeta.get(id as EdgeId)?.exists ?? edges.has(id as EdgeId));
     if (!isSatisfied) {
       unmet.push(key);
     }
@@ -645,7 +545,8 @@ function unmetDependencyKeysForEvent(
 
 function dependenciesSatisfied(
   events: readonly GraphEvent[],
-  graph: Graph,
+  nodes: ReadonlyMap<NodeId, Node>,
+  edges: ReadonlyMap<EdgeId, Edge>,
   nodeMeta: ReadonlyMap<NodeId, EntityMergeMeta>,
   edgeMeta: ReadonlyMap<EdgeId, EntityMergeMeta>,
   createdInGroup: ReadonlySet<string>,
@@ -655,7 +556,8 @@ function dependenciesSatisfied(
   for (const event of events) {
     for (const key of unmetDependencyKeysForEvent(
       event,
-      graph,
+      nodes,
+      edges,
       nodeMeta,
       edgeMeta,
       createdInGroup,
@@ -685,110 +587,6 @@ function groupEvents(events: readonly GraphEvent[]): readonly (readonly GraphEve
   return [...byKey.values()];
 }
 
-interface GroupAttempt {
-  readonly applied: boolean;
-  readonly graph: Graph;
-  readonly nodeMeta: ReadonlyMap<NodeId, EntityMergeMeta>;
-  readonly edgeMeta: ReadonlyMap<EdgeId, EntityMergeMeta>;
-  readonly unmet: readonly string[];
-  readonly touchedByEvent: ReadonlyMap<EventId, readonly (NodeId | EdgeId)[]>;
-}
-
-/**
-Attempts to apply a co-batched group of events atomically: either every
-event in the group applies (in ascending eventId order, so intra-group
-forward references like NodeCreated -> EdgeCreated resolve), or none do and
-the whole group parks under its unmet dependencies.
-*/
-function attemptGroup(
-  graph: Graph,
-  nodeMeta: ReadonlyMap<NodeId, EntityMergeMeta>,
-  edgeMeta: ReadonlyMap<EdgeId, EntityMergeMeta>,
-  events: readonly GraphEvent[],
-): GroupAttempt {
-  const sorted = sortEventsCausally(events);
-
-  const createdInGroup = new Set<string>();
-
-  for (const event of sorted) {
-    if (event.type === 'NodeCreated') {
-      createdInGroup.add(`node:${event.id}`);
-    } else if (event.type === 'EdgeCreated') {
-      createdInGroup.add(`edge:${event.id}`);
-    }
-  }
-
-  const unmet = dependenciesSatisfied(sorted, graph, nodeMeta, edgeMeta, createdInGroup);
-  if (unmet.length > 0) {
-    return { applied: false, graph, nodeMeta, edgeMeta, unmet, touchedByEvent: new Map() };
-  }
-
-  let workingGraph = graph;
-
-  let workingNodeMeta = nodeMeta;
-
-  let workingEdgeMeta = edgeMeta;
-  const touchedByEvent = new Map<EventId, readonly (NodeId | EdgeId)[]>();
-
-  for (const event of sorted) {
-    const result = applyOneEvent(workingGraph, workingNodeMeta, workingEdgeMeta, event);
-    workingGraph = result.graph;
-    workingNodeMeta = result.nodeMeta;
-    workingEdgeMeta = result.edgeMeta;
-    if (result.touchedEntityIds.length > 0) {
-      touchedByEvent.set(event.eventId, result.touchedEntityIds);
-    }
-  }
-
-  return {
-    applied: true,
-    graph: workingGraph,
-    nodeMeta: workingNodeMeta,
-    edgeMeta: workingEdgeMeta,
-    unmet: [],
-    touchedByEvent,
-  };
-}
-
-function registerPending(
-  state: MergeState,
-  group: PendingGroup,
-  keys: readonly string[],
-): MergeState {
-  const pendingGroups = new Map(state.pendingGroups);
-
-  pendingGroups.set(group.id, group);
-
-  const pendingByDependency = new Map(state.pendingByDependency);
-
-  for (const key of keys) {
-    const existing = new Set(pendingByDependency.get(key));
-
-    existing.add(group.id);
-
-    pendingByDependency.set(key, existing);
-  }
-
-  return { ...state, pendingGroups, pendingByDependency };
-}
-
-function removePendingGroup(state: MergeState, groupId: number): MergeState {
-  const pendingGroups = new Map(state.pendingGroups);
-
-  pendingGroups.delete(groupId);
-
-  const pendingByDependency = new Map<string, ReadonlySet<number>>();
-
-  for (const [key, ids] of state.pendingByDependency) {
-    const filtered = new Set([...ids].filter((id) => id !== groupId));
-    if (filtered.size > 0) {
-      pendingByDependency.set(key, filtered);
-    }
-  }
-
-  return { ...state, pendingGroups, pendingByDependency };
-}
-
 /**
 Merges a set of events (typically one commit or one ingest chunk) into the
 current (state, graph), applying eagerly where possible and parking events
@@ -812,48 +610,255 @@ export function mergeEvents(
   );
   const groups = groupEvents(events);
 
-  let workingState = state;
+  // Lazy copy-on-first-write working maps: mutated in place during this call,
+  // then returned as ReadonlyMap values without ever mutating the caller's inputs.
+  let mutableNodes = state.nextPendingId < 0 ? new Map(graph.nodes) : undefined;
+  let mutableEdges = state.nextPendingId < 0 ? new Map(graph.edges) : undefined;
+  let mutableNodeMeta = state.nextPendingId < 0 ? new Map(state.nodeMeta) : undefined;
+  let mutableEdgeMeta = state.nextPendingId < 0 ? new Map(state.edgeMeta) : undefined;
+  let mutableEntitySeqs = state.nextPendingId < 0 ? new Map(state.entitySeqs) : undefined;
+  let mutablePendingGroups = state.nextPendingId < 0 ? new Map(state.pendingGroups) : undefined;
+  let mutablePendingByDependency =
+    state.nextPendingId < 0 ? new Map<string, Set<number>>() : undefined;
 
-  let workingGraph = graph;
+  let workingMetadata = graph.metadata;
+  let workingRevision = graph.revision;
+  let workingIndexes = graph._indexes;
+  let workingHeadCommitSeq: number = state.headCommitSeq;
+  let workingNextPendingId = state.nextPendingId;
+  let graphChanged = false;
+
+  const currentNodes = (): ReadonlyMap<NodeId, Node> => mutableNodes ?? graph.nodes;
+  const currentEdges = (): ReadonlyMap<EdgeId, Edge> => mutableEdges ?? graph.edges;
+  const currentNodeMeta = (): ReadonlyMap<NodeId, EntityMergeMeta> =>
+    mutableNodeMeta ?? state.nodeMeta;
+  const currentEdgeMeta = (): ReadonlyMap<EdgeId, EntityMergeMeta> =>
+    mutableEdgeMeta ?? state.edgeMeta;
+  const currentPendingGroups = (): ReadonlyMap<number, PendingGroup> =>
+    mutablePendingGroups ?? state.pendingGroups;
+  const currentPendingByDependency = (): ReadonlyMap<string, ReadonlySet<number>> =>
+    mutablePendingByDependency ?? state.pendingByDependency;
+
   // eslint-disable-next-line functional/prefer-immutable-types
   const applied: GraphEvent[] = [];
   // eslint-disable-next-line functional/prefer-immutable-types
   const readyQueue: string[] = [];
 
+  const applyNodeEventInPlace = (
+    event: Extract<
+      GraphEvent,
+      Readonly<{ type: 'NodeCreated' | 'NodePropertiesUpdated' | 'NodeDeleted' }>
+    >,
+  ): readonly (NodeId | EdgeId)[] => {
+    switch (event.type) {
+      case 'NodeCreated': {
+        const outcome = computeNodeCreated(currentNodes(), currentNodeMeta(), event);
+        if (!outcome) return [];
+        mutableNodes ??= new Map(graph.nodes);
+        mutableNodes.set(outcome.node.id, outcome.node);
+        mutableNodeMeta ??= new Map(state.nodeMeta);
+        mutableNodeMeta.set(event.id, outcome.meta);
+        return [event.id];
+      }
+      case 'NodePropertiesUpdated': {
+        const outcome = computeNodeUpdated(currentNodes(), currentNodeMeta(), event);
+        if (!outcome) return [];
+        mutableNodes ??= new Map(graph.nodes);
+        mutableNodes.set(event.id, outcome.node);
+        mutableNodeMeta ??= new Map(state.nodeMeta);
+        mutableNodeMeta.set(event.id, outcome.meta);
+        return [event.id];
+      }
+      case 'NodeDeleted': {
+        const outcome = computeNodeDeleted(
+          currentNodes(),
+          currentEdges(),
+          currentNodeMeta(),
+          event,
+        );
+        if (!outcome) return [];
+        mutableNodes ??= new Map(graph.nodes);
+        mutableNodes.delete(event.id);
+        mutableNodeMeta ??= new Map(state.nodeMeta);
+        mutableNodeMeta.set(event.id, outcome.meta);
+
+        if (outcome.touchingEdgeIds.length > 0) {
+          mutableEdges ??= new Map(graph.edges);
+          mutableEdgeMeta ??= new Map(state.edgeMeta);
+          for (const edgeId of outcome.touchingEdgeIds) {
+            mutableEdges.delete(edgeId);
+            const existingEdgeMeta = mutableEdgeMeta.get(edgeId) ?? emptyMeta();
+            mutableEdgeMeta.set(edgeId, { ...existingEdgeMeta, tombstoned: true });
+          }
+        }
+        return [event.id, ...outcome.touchingEdgeIds];
+      }
+    }
+  };
+
+  const applyEdgeEventInPlace = (
+    event: Extract<
+      GraphEvent,
+      Readonly<{ type: 'EdgeCreated' | 'EdgePropertiesUpdated' | 'EdgeDeleted' }>
+    >,
+  ): readonly (NodeId | EdgeId)[] => {
+    switch (event.type) {
+      case 'EdgeCreated': {
+        const outcome = computeEdgeCreated(
+          currentNodes(),
+          currentEdges(),
+          currentEdgeMeta(),
+          event,
+        );
+        if (!outcome) return [];
+        mutableEdgeMeta ??= new Map(state.edgeMeta);
+        mutableEdgeMeta.set(event.id, outcome.meta);
+        if (!outcome.edge) return [];
+        mutableEdges ??= new Map(graph.edges);
+        mutableEdges.set(outcome.edge.id, outcome.edge);
+        return [event.id];
+      }
+      case 'EdgePropertiesUpdated': {
+        const outcome = computeEdgeUpdated(currentEdges(), currentEdgeMeta(), event);
+        if (!outcome) return [];
+        mutableEdges ??= new Map(graph.edges);
+        mutableEdges.set(event.id, outcome.edge);
+        mutableEdgeMeta ??= new Map(state.edgeMeta);
+        mutableEdgeMeta.set(event.id, outcome.meta);
+        return [event.id];
+      }
+      case 'EdgeDeleted': {
+        const meta = computeEdgeDeleted(currentEdges(), currentEdgeMeta(), event);
+        if (!meta) return [];
+        mutableEdges ??= new Map(graph.edges);
+        mutableEdges.delete(event.id);
+        mutableEdgeMeta ??= new Map(state.edgeMeta);
+        mutableEdgeMeta.set(event.id, meta);
+        return [event.id];
+      }
+    }
+  };
+
+  const applyEventInPlace = (event: GraphEvent): readonly (NodeId | EdgeId)[] => {
+    if (event.type === 'WorkflowStarted' || event.type === 'WorkflowCompleted') {
+      return [];
+    }
+
+    const previousNode =
+      workingIndexes !== undefined &&
+      (event.type === 'NodeDeleted' || event.type === 'NodePropertiesUpdated')
+        ? currentNodes().get(event.id)
+        : undefined;
+    const previousEdge =
+      workingIndexes !== undefined && event.type === 'EdgeDeleted'
+        ? currentEdges().get(event.id)
+        : undefined;
+
+    const touched = isNodeEvent(event)
+      ? applyNodeEventInPlace(event)
+      : applyEdgeEventInPlace(event);
+
+    graphChanged = true;
+    workingRevision = accumulateRevision(workingRevision, event.eventId);
+    workingMetadata = updateTemporalMetadata(workingMetadata, event);
+
+    if (workingIndexes !== undefined) {
+      workingIndexes = advanceIndexesForEvent({
+        baseGraph: graph,
+        indexes: workingIndexes,
+        event,
+        metadata: workingMetadata,
+        revision: workingRevision,
+        nodes: currentNodes(),
+        edges: currentEdges(),
+        previousNode,
+        previousEdge,
+      });
+    }
+
+    return touched;
+  };
+
+  const ensureMutablePending = (): boolean => {
+    mutablePendingGroups ??= new Map(state.pendingGroups);
+    if (mutablePendingByDependency) return true;
+    mutablePendingByDependency = new Map();
+    for (const [dependencyKey, ids] of state.pendingByDependency) {
+      mutablePendingByDependency.set(dependencyKey, new Set(ids));
+    }
+    return true;
+  };
+
+  const registerPendingInPlace = (group: PendingGroup, keys: readonly string[]): boolean => {
+    ensureMutablePending();
+    mutablePendingGroups?.set(group.id, group);
+    for (const key of keys) {
+      const existing = mutablePendingByDependency?.get(key);
+      if (existing) {
+        existing.add(group.id);
+      } else {
+        mutablePendingByDependency?.set(key, new Set([group.id]));
+      }
+    }
+    return true;
+  };
+
+  const removePendingGroupInPlace = (groupId: number): boolean => {
+    ensureMutablePending();
+    mutablePendingGroups?.delete(groupId);
+    if (!mutablePendingByDependency) return false;
+    for (const [key, ids] of mutablePendingByDependency) {
+      if (!ids.delete(groupId) || ids.size > 0) continue;
+      mutablePendingByDependency.delete(key);
+    }
+    return true;
+  };
+
   // eslint-disable-next-line functional/no-return-void
   const tryApply = (candidateEvents: readonly GraphEvent[], pendingGroupId?: number): void => {
-    const attempt = attemptGroup(
-      workingGraph,
-      workingState.nodeMeta,
-      workingState.edgeMeta,
-      candidateEvents,
+    const sorted = sortEventsCausally(candidateEvents);
+    const createdInGroup = new Set<string>();
+
+    for (const event of sorted) {
+      if (event.type === 'NodeCreated') {
+        createdInGroup.add(`node:${event.id}`);
+      } else if (event.type === 'EdgeCreated') {
+        createdInGroup.add(`edge:${event.id}`);
+      }
+    }
+
+    const unmet = dependenciesSatisfied(
+      sorted,
+      currentNodes(),
+      currentEdges(),
+      currentNodeMeta(),
+      currentEdgeMeta(),
+      createdInGroup,
     );
-    if (attempt.applied) {
-      workingGraph = attempt.graph;
-      const nextEntitySeqs = new Map(workingState.entitySeqs);
-      let nextHeadCommitSeq: number = workingState.headCommitSeq;
+
+    if (unmet.length === 0) {
+      const touchedByEvent = new Map<EventId, readonly (NodeId | EdgeId)[]>();
+      for (const event of sorted) {
+        const touched = applyEventInPlace(event);
+        if (touched.length > 0) {
+          touchedByEvent.set(event.eventId, touched);
+        }
+      }
 
       for (const event of candidateEvents) {
         const eventSeq = eventSeqMap.get(event.eventId);
         if (eventSeq === undefined) continue;
-        nextHeadCommitSeq = Math.max(nextHeadCommitSeq, eventSeq);
-        const touched = attempt.touchedByEvent.get(event.eventId);
-        if (touched) {
-          for (const entityId of touched) {
-            nextEntitySeqs.set(entityId, eventSeq);
-          }
+        workingHeadCommitSeq = Math.max(workingHeadCommitSeq, eventSeq);
+        const touched = touchedByEvent.get(event.eventId);
+        if (!touched) continue;
+        mutableEntitySeqs ??= new Map(state.entitySeqs);
+        for (const entityId of touched) {
+          mutableEntitySeqs.set(entityId, eventSeq);
         }
       }
 
-      workingState = {
-        ...workingState,
-        nodeMeta: attempt.nodeMeta,
-        edgeMeta: attempt.edgeMeta,
-        headCommitSeq: asCommitSeq(nextHeadCommitSeq),
-        entitySeqs: nextEntitySeqs,
-      };
       if (pendingGroupId !== undefined) {
-        workingState = removePendingGroup(workingState, pendingGroupId);
+        removePendingGroupInPlace(pendingGroupId);
       }
 
       for (const event of candidateEvents) {
@@ -877,15 +882,11 @@ export function mergeEvents(
         firstSeenEventId = event_.eventId;
       }
     }
-    const groupId = pendingGroupId ?? workingState.nextPendingId;
+    const groupId = pendingGroupId ?? workingNextPendingId;
     if (pendingGroupId === undefined) {
-      workingState = { ...workingState, nextPendingId: workingState.nextPendingId + 1 };
+      workingNextPendingId += 1;
     }
-    workingState = registerPending(
-      workingState,
-      { id: groupId, events: candidateEvents, firstSeenEventId },
-      attempt.unmet,
-    );
+    registerPendingInPlace({ id: groupId, events: candidateEvents, firstSeenEventId }, unmet);
   };
 
   for (const group of groups) {
@@ -898,24 +899,27 @@ export function mergeEvents(
   while (readyQueue.length > 0) {
     const key = readyQueue.shift();
     if (key === undefined) break;
-    const groupIds = [...(workingState.pendingByDependency.get(key) ?? [])];
+    const groupIds = [...(currentPendingByDependency().get(key) ?? [])];
 
     for (const groupId of groupIds) {
-      const group = workingState.pendingGroups.get(groupId);
+      const group = currentPendingGroups().get(groupId);
       if (!group) {
         continue;
       }
 
       // Removed here; tryApply will re-register under any still-unmet keys.
-      workingState = removePendingGroup(workingState, groupId);
+      removePendingGroupInPlace(groupId);
       tryApply(group.events, groupId);
     }
   }
 
+  const finalPendingGroups = currentPendingGroups();
+  const finalPendingByDependency = currentPendingByDependency();
+
   const nowMs = Temporal.Instant.from(now).epochMilliseconds;
   const dependencyKeysByGroup = new Map<number, string[]>();
 
-  for (const [key, ids] of workingState.pendingByDependency) {
+  for (const [key, ids] of finalPendingByDependency) {
     for (const id of ids) {
       const keys = dependencyKeysByGroup.get(id);
       if (keys) {
@@ -930,19 +934,39 @@ export function mergeEvents(
   const stale: StalePendingWarning[] = [];
 
   for (const [groupId, keys] of dependencyKeysByGroup) {
-    const group = workingState.pendingGroups.get(groupId);
+    const group = finalPendingGroups.get(groupId);
     if (!group) continue;
     const ageMs = nowMs - epochMsFromEventId(group.firstSeenEventId);
-    if (ageMs >= DEFAULT_STALE_THRESHOLD_MS) {
-      stale.push({
-        dependencyKey: keys.join(','),
-        eventIds: group.events.map((event_) => event_.eventId),
-        ageMs,
-      });
-    }
+    if (ageMs < DEFAULT_STALE_THRESHOLD_MS) continue;
+    stale.push({
+      dependencyKey: keys.join(','),
+      eventIds: group.events.map((event_) => event_.eventId),
+      ageMs,
+    });
   }
 
-  return { state: workingState, graph: workingGraph, applied, stale };
+  const finalGraph: Graph = graphChanged
+    ? {
+        ...graph,
+        metadata: workingMetadata,
+        revision: workingRevision,
+        nodes: currentNodes(),
+        edges: currentEdges(),
+        _indexes: workingIndexes,
+      }
+    : graph;
+
+  const finalState: MergeState = {
+    nodeMeta: currentNodeMeta(),
+    edgeMeta: currentEdgeMeta(),
+    pendingGroups: finalPendingGroups,
+    pendingByDependency: finalPendingByDependency,
+    nextPendingId: workingNextPendingId,
+    headCommitSeq: asCommitSeq(workingHeadCommitSeq),
+    entitySeqs: mutableEntitySeqs ?? state.entitySeqs,
+  };
+
+  return { state: finalState, graph: finalGraph, applied, stale };
 }
 
 /**

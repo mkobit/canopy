@@ -57,10 +57,15 @@ import {
   type GraphAccessErrorCategory,
 } from './result-errors';
 
+export interface CanopyV0RequestOptions {
+  readonly signal?: AbortSignal | undefined;
+}
+
 export interface CanopyV0Transport {
   readonly invoke: <TResponse>(
     route: CanopyV0RouteDescriptor,
     request: unknown,
+    options?: CanopyV0RequestOptions,
   ) => Promise<GraphAccessResponse<TResponse>>;
 }
 
@@ -70,6 +75,7 @@ export type CanopyV0FetchFunction = (
     method?: string;
     headers?: Readonly<Record<string, string>>;
     body?: string;
+    signal?: AbortSignal;
   }>,
 ) => Promise<Response>;
 
@@ -82,25 +88,37 @@ export interface CanopyV0FetchTransportOptions {
 export interface CanopyV0ClientGraphs {
   readonly listGraphs: (
     request?: CanopyV0ListGraphsRequest,
+    options?: CanopyV0RequestOptions,
   ) => Promise<GraphAccessResponse<CanopyV0ListGraphsResponse>>;
   readonly createGraph: (
     request: CanopyV0CreateGraphRequest,
+    options?: CanopyV0RequestOptions,
   ) => Promise<GraphAccessResponse<CanopyV0GraphSummary>>;
   readonly getGraph: (
     request: CanopyV0GetGraphRequest,
+    options?: CanopyV0RequestOptions,
   ) => Promise<GraphAccessResponse<CanopyV0GraphSummary>>;
   readonly deleteGraph: (
     request: CanopyV0DeleteGraphRequest,
+    options?: CanopyV0RequestOptions,
   ) => Promise<GraphAccessResponse<CanopyV0DeleteGraphResponse>>;
 }
 
+type WithRequestOptions<THandlers> = {
+  readonly [K in keyof THandlers]: THandlers[K] extends (
+    request: infer TRequest,
+  ) => Promise<infer TResult>
+    ? (request: TRequest, options?: CanopyV0RequestOptions) => Promise<TResult>
+    : THandlers[K];
+};
+
 export interface CanopyV0Client {
   readonly graphs: CanopyV0ClientGraphs;
-  readonly transactions: CanopyV0ServiceHandlers['transactions'];
-  readonly queries: CanopyV0ServiceHandlers['queries'];
-  readonly views: CanopyV0ServiceHandlers['views'];
-  readonly bundles: CanopyV0ServiceHandlers['bundles'];
-  readonly streams: CanopyV0ServiceHandlers['streams'];
+  readonly transactions: WithRequestOptions<CanopyV0ServiceHandlers['transactions']>;
+  readonly queries: WithRequestOptions<CanopyV0ServiceHandlers['queries']>;
+  readonly views: WithRequestOptions<CanopyV0ServiceHandlers['views']>;
+  readonly bundles: WithRequestOptions<CanopyV0ServiceHandlers['bundles']>;
+  readonly streams: WithRequestOptions<CanopyV0ServiceHandlers['streams']>;
 }
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -165,6 +183,7 @@ export const createInProcessCanopyV0Transport = (
   invoke: async <TResponse>(
     route: CanopyV0RouteDescriptor,
     request: unknown,
+    options?: CanopyV0RequestOptions,
   ): Promise<GraphAccessResponse<TResponse>> => {
     const resolved = buildResolvedRoute(route, request);
     const response = await router.dispatch({
@@ -172,6 +191,7 @@ export const createInProcessCanopyV0Transport = (
       path: resolved.path,
       query: resolved.query,
       ...(resolved.body !== undefined && { body: resolved.body }),
+      ...(options?.signal !== undefined && { signal: options.signal }),
     });
     return response.body as GraphAccessResponse<TResponse>;
   },
@@ -236,6 +256,7 @@ export const createFetchCanopyV0Transport = (
     invoke: <TResponse>(
       route: CanopyV0RouteDescriptor,
       request: unknown,
+      options?: CanopyV0RequestOptions,
     ): Promise<GraphAccessResponse<TResponse>> => {
       const resolved = buildResolvedRoute(route, request);
       const searchParameters = new URLSearchParams(resolved.query);
@@ -249,6 +270,7 @@ export const createFetchCanopyV0Transport = (
           ...defaultHeaders,
         },
         ...(resolved.body !== undefined && { body: JSON.stringify(resolved.body) }),
+        ...(options?.signal !== undefined && { signal: options.signal }),
       })
         .then(readFetchResponseBody<TResponse>)
         .catch((error: unknown) => {
@@ -269,178 +291,223 @@ const callRoute = <TRequest, TResponse>(
   transport: CanopyV0Transport,
   operationId: CanopyV0RouteOperationId,
   request: TRequest,
+  options?: CanopyV0RequestOptions,
 ): Promise<GraphAccessResponse<TResponse>> => {
   const route = ROUTE_BY_ID.get(operationId);
   return route
-    ? transport.invoke<TResponse>(route, request)
+    ? transport.invoke<TResponse>(route, request, options)
     : Promise.resolve(
         err(createGraphAccessError('INTERNAL_ERROR', `Unknown TypeSpec route: ${operationId}`)),
       );
 };
 
 const createGraphsClient = (transport: CanopyV0Transport): CanopyV0ClientGraphs => ({
-  listGraphs: (request: CanopyV0ListGraphsRequest = {}) =>
+  listGraphs: (request: CanopyV0ListGraphsRequest = {}, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0ListGraphsRequest, CanopyV0ListGraphsResponse>(
       transport,
       'Graphs.listGraphs',
       request,
+      options,
     ),
-  createGraph: (request: CanopyV0CreateGraphRequest) =>
+  createGraph: (request: CanopyV0CreateGraphRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0CreateGraphRequest, CanopyV0GraphSummary>(
       transport,
       'Graphs.createGraph',
       request,
+      options,
     ),
-  getGraph: (request: CanopyV0GetGraphRequest) =>
-    callRoute<CanopyV0GetGraphRequest, CanopyV0GraphSummary>(transport, 'Graphs.getGraph', request),
-  deleteGraph: (request: CanopyV0DeleteGraphRequest) =>
+  getGraph: (request: CanopyV0GetGraphRequest, options?: CanopyV0RequestOptions) =>
+    callRoute<CanopyV0GetGraphRequest, CanopyV0GraphSummary>(
+      transport,
+      'Graphs.getGraph',
+      request,
+      options,
+    ),
+  deleteGraph: (request: CanopyV0DeleteGraphRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0DeleteGraphRequest, CanopyV0DeleteGraphResponse>(
       transport,
       'Graphs.deleteGraph',
       request,
+      options,
     ),
 });
 
 const createTransactionsClient = (
   transport: CanopyV0Transport,
-): CanopyV0ServiceHandlers['transactions'] => ({
-  commitTransaction: (request: CanopyV0CommitTransactionRequest) =>
+): CanopyV0Client['transactions'] => ({
+  commitTransaction: (
+    request: CanopyV0CommitTransactionRequest,
+    options?: CanopyV0RequestOptions,
+  ) =>
     callRoute<CanopyV0CommitTransactionRequest, CanopyV0CommitTransactionResponse>(
       transport,
       'Transactions.commitTransaction',
       request,
+      options,
     ),
-  createDraft: (request: CanopyV0CreateDraftRequest) =>
+  createDraft: (request: CanopyV0CreateDraftRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0CreateDraftRequest, CanopyV0DraftRecord>(
       transport,
       'Transactions.createDraft',
       request,
+      options,
     ),
-  getDraft: (request: CanopyV0GetDraftRequest) =>
+  getDraft: (request: CanopyV0GetDraftRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0GetDraftRequest, CanopyV0DraftRecord>(
       transport,
       'Transactions.getDraft',
       request,
+      options,
     ),
-  stageDraftOperations: (request: CanopyV0StageDraftOperationsRequest) =>
+  stageDraftOperations: (
+    request: CanopyV0StageDraftOperationsRequest,
+    options?: CanopyV0RequestOptions,
+  ) =>
     callRoute<CanopyV0StageDraftOperationsRequest, CanopyV0DraftRecord>(
       transport,
       'Transactions.stageDraftOperations',
       request,
+      options,
     ),
-  commitDraft: (request: CanopyV0CommitDraftRequest) =>
+  commitDraft: (request: CanopyV0CommitDraftRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0CommitDraftRequest, CanopyV0CommitTransactionResponse>(
       transport,
       'Transactions.commitDraft',
       request,
+      options,
     ),
-  discardDraft: (request: CanopyV0DiscardDraftRequest) =>
+  discardDraft: (request: CanopyV0DiscardDraftRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0DiscardDraftRequest, CanopyV0DraftRecord>(
       transport,
       'Transactions.discardDraft',
       request,
+      options,
     ),
 });
 
-const createQueriesClient = (transport: CanopyV0Transport): CanopyV0ServiceHandlers['queries'] => ({
-  queryNodes: (request: CanopyV0QueryNodesRequest) =>
+const createQueriesClient = (transport: CanopyV0Transport): CanopyV0Client['queries'] => ({
+  queryNodes: (request: CanopyV0QueryNodesRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0QueryNodesRequest, CanopyV0QueryNodesResponse>(
       transport,
       'Queries.queryNodes',
       request,
+      options,
     ),
-  queryEdges: (request: CanopyV0QueryEdgesRequest) =>
+  queryEdges: (request: CanopyV0QueryEdgesRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0QueryEdgesRequest, CanopyV0QueryEdgesResponse>(
       transport,
       'Queries.queryEdges',
       request,
+      options,
     ),
-  lookupProperties: (request: CanopyV0LookupPropertiesRequest) =>
+  lookupProperties: (request: CanopyV0LookupPropertiesRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0LookupPropertiesRequest, CanopyV0LookupPropertiesResponse>(
       transport,
       'Queries.lookupProperties',
       request,
+      options,
     ),
-  traverseGraph: (request: CanopyV0TraverseGraphRequest) =>
+  traverseGraph: (request: CanopyV0TraverseGraphRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0TraverseGraphRequest, CanopyV0TraverseGraphResponse>(
       transport,
       'Queries.traverseGraph',
       request,
+      options,
     ),
-  executeStoredQuery: (request: CanopyV0ExecuteStoredQueryRequest) =>
+  executeStoredQuery: (
+    request: CanopyV0ExecuteStoredQueryRequest,
+    options?: CanopyV0RequestOptions,
+  ) =>
     callRoute<CanopyV0ExecuteStoredQueryRequest, CanopyV0ExecuteStoredQueryResponse>(
       transport,
       'Queries.executeStoredQuery',
       request,
+      options,
     ),
-  getHistorySnapshot: (request: CanopyV0HistorySnapshotRequest) =>
+  getHistorySnapshot: (request: CanopyV0HistorySnapshotRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0HistorySnapshotRequest, CanopyV0HistorySnapshotResponse>(
       transport,
       'Queries.getHistorySnapshot',
       request,
+      options,
     ),
 });
 
-const createViewsClient = (transport: CanopyV0Transport): CanopyV0ServiceHandlers['views'] => ({
-  resolveView: (request: CanopyV0ResolveViewRequest) =>
+const createViewsClient = (transport: CanopyV0Transport): CanopyV0Client['views'] => ({
+  resolveView: (request: CanopyV0ResolveViewRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0ResolveViewRequest, CanopyV0ResolveViewResponse>(
       transport,
       'Views.resolveView',
       request,
+      options,
     ),
-  getViewDefinition: (request: CanopyV0GetViewDefinitionRequest) =>
+  getViewDefinition: (
+    request: CanopyV0GetViewDefinitionRequest,
+    options?: CanopyV0RequestOptions,
+  ) =>
     callRoute<CanopyV0GetViewDefinitionRequest, CanopyV0ViewDefinitionRecord>(
       transport,
       'Views.getViewDefinition',
       request,
+      options,
     ),
-  resolveSetting: (request: CanopyV0ResolveSettingRequest) =>
+  resolveSetting: (request: CanopyV0ResolveSettingRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0ResolveSettingRequest, CanopyV0ResolveSettingResponse>(
       transport,
       'Views.resolveSetting',
       request,
+      options,
     ),
 });
 
-const createBundlesClient = (transport: CanopyV0Transport): CanopyV0ServiceHandlers['bundles'] => ({
-  listBundles: (request: CanopyV0ListBundlesRequest) =>
+const createBundlesClient = (transport: CanopyV0Transport): CanopyV0Client['bundles'] => ({
+  listBundles: (request: CanopyV0ListBundlesRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0ListBundlesRequest, CanopyV0ListBundlesResponse>(
       transport,
       'Bundles.listBundles',
       request,
+      options,
     ),
-  installBundle: (request: CanopyV0InstallBundleRequest) =>
+  installBundle: (request: CanopyV0InstallBundleRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0InstallBundleRequest, CanopyV0InstallBundleResponse>(
       transport,
       'Bundles.installBundle',
       request,
+      options,
     ),
-  getSchema: (request: CanopyV0GetSchemaRequest) =>
+  getSchema: (request: CanopyV0GetSchemaRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0GetSchemaRequest, CanopyV0GraphSchemaResponse>(
       transport,
       'Bundles.getSchema',
       request,
+      options,
     ),
-  registerShapeMigration: (request: CanopyV0RegisterShapeMigrationRequest) =>
+  registerShapeMigration: (
+    request: CanopyV0RegisterShapeMigrationRequest,
+    options?: CanopyV0RequestOptions,
+  ) =>
     callRoute<CanopyV0RegisterShapeMigrationRequest, CanopyV0ShapeMigrationRecord>(
       transport,
       'Bundles.registerShapeMigration',
       request,
+      options,
     ),
 });
 
-const createStreamsClient = (transport: CanopyV0Transport): CanopyV0ServiceHandlers['streams'] => ({
-  subscribeEvents: (request: CanopyV0StreamSubscribeRequest) =>
+const createStreamsClient = (transport: CanopyV0Transport): CanopyV0Client['streams'] => ({
+  subscribeEvents: (request: CanopyV0StreamSubscribeRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0StreamSubscribeRequest, CanopyV0StreamReplayResponse>(
       transport,
       'Streams.subscribeEvents',
       request,
+      options,
     ),
-  replayEvents: (request: CanopyV0StreamReplayRequest) =>
+  replayEvents: (request: CanopyV0StreamReplayRequest, options?: CanopyV0RequestOptions) =>
     callRoute<CanopyV0StreamReplayRequest, CanopyV0StreamReplayResponse>(
       transport,
       'Streams.replayEvents',
       request,
+      options,
     ),
 });
 

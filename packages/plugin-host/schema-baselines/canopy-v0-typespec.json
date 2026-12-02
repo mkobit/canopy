@@ -483,6 +483,12 @@
           "typeName": "boolean",
           "optional": true,
           "location": "body"
+        },
+        {
+          "name": "timeoutMs",
+          "typeName": "uint32",
+          "optional": true,
+          "location": "body"
         }
       ]
     },
