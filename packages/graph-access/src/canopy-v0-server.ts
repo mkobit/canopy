@@ -2388,7 +2388,7 @@ const parseQueryParameters = (
   };
 
   const baseEntries = Object.entries(queryMap)
-    .filter(([key]) => key !== 'minCommitSeq' && key !== 'linearizable' && key !== 'timeoutMs')
+    .filter(([key]) => !['minCommitSeq', 'linearizable', 'timeoutMs'].includes(key))
     .map(([key, value]) => [key, numericFields.has(key) ? Number(value) : value] as const);
 
   return {
@@ -2397,17 +2397,16 @@ const parseQueryParameters = (
   };
 };
 
-type SignalAwareHandler = (
-  request: never,
-  options?: CanopyV0HandlerOptions,
-) => Promise<GraphAccessResponse<unknown>>;
-
 const dispatchRouteOperation = (
   handlers: CanopyV0ServiceHandlers,
   route: CanopyV0RouteDescriptor,
   payload: unknown,
   signal?: AbortSignal,
 ): Promise<GraphAccessResponse<unknown>> => {
+  type SignalAwareHandler = (
+    request: never,
+    options?: CanopyV0HandlerOptions,
+  ) => Promise<GraphAccessResponse<unknown>>;
   const input = payload as never;
   const options: CanopyV0HandlerOptions | undefined = signal === undefined ? undefined : { signal };
   switch (route.id) {
