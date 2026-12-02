@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import { createSQLiteEventLog } from './sqlite-event-log';
-import type { SQLiteEventLog } from './sqlite-event-log';
+import type { SQLiteEventLog, SQLitePersistence } from './sqlite-event-log';
 import {
   unwrap,
   asNodeId,
@@ -174,5 +174,248 @@ describe('SQLiteEventLog', () => {
     expect(result[1]?.type === 'NodeCreated' && result[1].shapeId).toBeUndefined();
     expect(result[2]?.type === 'EdgeCreated' && result[2].shapeId).toBe(asShapeId('legacy:rel'));
     expect(result[3]?.type === 'EdgeCreated' && result[3].shapeId).toBeUndefined();
+  });
+});
+
+const createDeferred = () => Promise.withResolvers<undefined>();
+
+describe('SQLiteEventLog with SQLitePersistence', () => {
+  it('persists events and round-trips across close and reopen', async () => {
+    let storedBytes = null as Uint8Array | null;
+    const persistence: SQLitePersistence = {
+      read: async () => storedBytes,
+      write: async (data) => {
+        storedBytes = data;
+      },
+    };
+
+    const firstLog = createSQLiteEventLog(persistence);
+    unwrap(await firstLog.init());
+    const events = [createEvent(1), createEvent(2)];
+    unwrap(await firstLog.appendEvents(mockGraphId, events));
+    unwrap(await firstLog.close());
+
+    expect(storedBytes).not.toBeNull();
+
+    const reopenedLog = createSQLiteEventLog(persistence);
+    unwrap(await reopenedLog.init());
+    const replayed = unwrap(await reopenedLog.getEvents(mockGraphId));
+    expect(replayed).toHaveLength(2);
+    expect(assertDefined(replayed[0]).eventId).toEqual(assertDefined(events[0]).eventId);
+    expect(assertDefined(replayed[1]).eventId).toEqual(assertDefined(events[1]).eventId);
+    unwrap(await reopenedLog.close());
+  });
+
+  it('returns err without retaining failed events on persistence.write rejection and supports retry', async () => {
+    let storedBytes = null as Uint8Array | null;
+    let shouldFailWrite = false;
+    const persistence: SQLitePersistence = {
+      read: async () => storedBytes,
+      write: async (data) => {
+        if (shouldFailWrite) {
+          throw new Error('Disk write failed');
+        }
+        storedBytes = data;
+      },
+    };
+
+    const log = createSQLiteEventLog(persistence);
+    unwrap(await log.init());
+
+    const committedEvent = createEvent(1);
+    unwrap(await log.appendEvents(mockGraphId, [committedEvent]));
+
+    shouldFailWrite = true;
+    const failedEvent = createEvent(2);
+    const failedResult = await log.appendEvents(mockGraphId, [failedEvent]);
+    expect(failedResult.ok).toBe(false);
+    if (!failedResult.ok) {
+      expect(failedResult.error.message).toContain('Disk write failed');
+    }
+
+    // Live in-memory database must not retain the failed event
+    const liveEvents = unwrap(await log.getEvents(mockGraphId));
+    expect(liveEvents).toHaveLength(1);
+    expect(assertDefined(liveEvents[0]).eventId).toEqual(committedEvent.eventId);
+
+    // Stored bytes must not retain the failed event
+    const reopenedBeforeRetry = createSQLiteEventLog(persistence);
+    unwrap(await reopenedBeforeRetry.init());
+    const persistedBeforeRetry = unwrap(await reopenedBeforeRetry.getEvents(mockGraphId));
+    expect(persistedBeforeRetry).toHaveLength(1);
+    expect(assertDefined(persistedBeforeRetry[0]).eventId).toEqual(committedEvent.eventId);
+    unwrap(await reopenedBeforeRetry.close());
+
+    // Subsequent retry must succeed cleanly
+    shouldFailWrite = false;
+    const retryResult = await log.appendEvents(mockGraphId, [failedEvent]);
+    expect(retryResult.ok).toBe(true);
+
+    const liveAfterRetry = unwrap(await log.getEvents(mockGraphId));
+    expect(liveAfterRetry).toHaveLength(2);
+    expect(assertDefined(liveAfterRetry[1]).eventId).toEqual(failedEvent.eventId);
+    unwrap(await log.close());
+
+    const reopenedAfterRetry = createSQLiteEventLog(persistence);
+    unwrap(await reopenedAfterRetry.init());
+    const persistedAfterRetry = unwrap(await reopenedAfterRetry.getEvents(mockGraphId));
+    expect(persistedAfterRetry).toHaveLength(2);
+    expect(assertDefined(persistedAfterRetry[1]).eventId).toEqual(failedEvent.eventId);
+    unwrap(await reopenedAfterRetry.close());
+  });
+
+  it('serializes overlapping appendEvents so an older snapshot cannot overwrite a newer one', async () => {
+    let storedBytes = null as Uint8Array | null;
+    let writeCount = 0;
+    let inFlightWrites = 0;
+    let maxConcurrentWrites = 0;
+    const firstWriteStarted = createDeferred();
+    const releaseFirstWrite = createDeferred();
+
+    const persistence: SQLitePersistence = {
+      read: async () => storedBytes,
+      write: async (data) => {
+        writeCount += 1;
+        inFlightWrites += 1;
+        maxConcurrentWrites = Math.max(maxConcurrentWrites, inFlightWrites);
+        const currentWrite = writeCount;
+        if (currentWrite === 1) {
+          firstWriteStarted.resolve(undefined);
+          await releaseFirstWrite.promise;
+        }
+        storedBytes = data;
+        inFlightWrites -= 1;
+      },
+    };
+
+    const log = createSQLiteEventLog(persistence);
+    unwrap(await log.init());
+
+    const event1 = createEvent(1);
+    const event2 = createEvent(2);
+
+    const append1 = log.appendEvents(mockGraphId, [event1]);
+    await firstWriteStarted.promise;
+
+    // Start second append while first persistence.write is still held
+    const append2 = log.appendEvents(mockGraphId, [event2]);
+
+    // Give microtasks a chance to run; second write must not start yet
+    await Promise.resolve();
+    expect(writeCount).toBe(1);
+
+    releaseFirstWrite.resolve(undefined);
+
+    const [result1, result2] = await Promise.all([append1, append2]);
+    expect(result1.ok).toBe(true);
+    expect(result2.ok).toBe(true);
+    expect(maxConcurrentWrites).toBe(1);
+    expect(writeCount).toBe(2);
+
+    const liveEvents = unwrap(await log.getEvents(mockGraphId));
+    expect(liveEvents).toHaveLength(2);
+    expect(assertDefined(liveEvents[0]).eventId).toEqual(event1.eventId);
+    expect(assertDefined(liveEvents[1]).eventId).toEqual(event2.eventId);
+    unwrap(await log.close());
+
+    const reopenedLog = createSQLiteEventLog(persistence);
+    unwrap(await reopenedLog.init());
+    const replayed = unwrap(await reopenedLog.getEvents(mockGraphId));
+    expect(replayed).toHaveLength(2);
+    expect(assertDefined(replayed[0]).eventId).toEqual(event1.eventId);
+    expect(assertDefined(replayed[1]).eventId).toEqual(event2.eventId);
+    unwrap(await reopenedLog.close());
+  });
+
+  it('allows queued appendEvents to succeed when an earlier overlapping write rejects', async () => {
+    let storedBytes = null as Uint8Array | null;
+    let writeCount = 0;
+    const firstWriteStarted = createDeferred();
+    const releaseFirstWrite = createDeferred();
+
+    const persistence: SQLitePersistence = {
+      read: async () => storedBytes,
+      write: async (data) => {
+        writeCount += 1;
+        if (writeCount === 1) {
+          firstWriteStarted.resolve(undefined);
+          await releaseFirstWrite.promise;
+        }
+        storedBytes = data;
+      },
+    };
+
+    const log = createSQLiteEventLog(persistence);
+    unwrap(await log.init());
+
+    const event1 = createEvent(1);
+    const event2 = createEvent(2);
+
+    const append1 = log.appendEvents(mockGraphId, [event1]);
+    await firstWriteStarted.promise;
+    const append2 = log.appendEvents(mockGraphId, [event2]);
+
+    releaseFirstWrite.reject(new Error('Transient write failure'));
+
+    const [result1, result2] = await Promise.all([append1, append2]);
+    expect(result1.ok).toBe(false);
+    expect(result2.ok).toBe(true);
+
+    const liveEvents = unwrap(await log.getEvents(mockGraphId));
+    expect(liveEvents).toHaveLength(1);
+    expect(assertDefined(liveEvents[0]).eventId).toEqual(event2.eventId);
+    unwrap(await log.close());
+
+    const reopenedLog = createSQLiteEventLog(persistence);
+    unwrap(await reopenedLog.init());
+    const replayed = unwrap(await reopenedLog.getEvents(mockGraphId));
+    expect(replayed).toHaveLength(1);
+    expect(assertDefined(replayed[0]).eventId).toEqual(event2.eventId);
+    unwrap(await reopenedLog.close());
+  });
+
+  it('waits for in-flight appendEvents before closing and rejects subsequent appends', async () => {
+    let storedBytes = null as Uint8Array | null;
+    const writeStarted = createDeferred();
+    const releaseWrite = createDeferred();
+
+    const persistence: SQLitePersistence = {
+      read: async () => storedBytes,
+      write: async (data) => {
+        writeStarted.resolve(undefined);
+        await releaseWrite.promise;
+        storedBytes = data;
+      },
+    };
+
+    const log = createSQLiteEventLog(persistence);
+    unwrap(await log.init());
+
+    const event1 = createEvent(1);
+    const event2 = createEvent(2);
+
+    const appendPromise = log.appendEvents(mockGraphId, [event1]);
+    await writeStarted.promise;
+
+    const closePromise = log.close();
+    const postCloseAppendPromise = log.appendEvents(mockGraphId, [event2]);
+
+    releaseWrite.resolve(undefined);
+
+    const [appendResult, closeResult, postCloseResult] = await Promise.all([
+      appendPromise,
+      closePromise,
+      postCloseAppendPromise,
+    ]);
+    expect(appendResult.ok).toBe(true);
+    expect(closeResult.ok).toBe(true);
+    expect(postCloseResult.ok).toBe(false);
+
+    const reopenedLog = createSQLiteEventLog(persistence);
+    unwrap(await reopenedLog.init());
+    const replayed = unwrap(await reopenedLog.getEvents(mockGraphId));
+    expect(replayed).toHaveLength(1);
+    expect(assertDefined(replayed[0]).eventId).toEqual(event1.eventId);
+    unwrap(await reopenedLog.close());
   });
 });

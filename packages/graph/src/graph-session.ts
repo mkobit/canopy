@@ -69,6 +69,7 @@ export interface ReadConsistency {
   readonly atTimestamp?: Instant | undefined;
   readonly linearizable?: boolean | undefined;
   readonly timeoutMs?: number | undefined;
+  readonly signal?: AbortSignal | undefined;
 }
 
 export interface ReadGraphResult {
@@ -79,6 +80,12 @@ export interface ReadGraphResult {
 export type ReadConsistencyError =
   | Readonly<{
       kind: 'consistency-timeout';
+      message: string;
+      actualSeq: CommitSeq;
+      requiredSeq: CommitSeq;
+    }>
+  | Readonly<{
+      kind: 'consistency-aborted';
       message: string;
       actualSeq: CommitSeq;
       requiredSeq: CommitSeq;
@@ -199,6 +206,30 @@ function createSessionQueue(): <T>(operation: () => Promise<T>) => Promise<T> {
   };
 }
 
+function createAbortedReadError(
+  requiredSeq: CommitSeq,
+  actualSeq: CommitSeq,
+): Result<ReadGraphResult, ReadConsistencyError> {
+  return error({
+    kind: 'consistency-aborted',
+    message: `Aborted waiting for commitSeq ${requiredSeq} (actual ${actualSeq})`,
+    actualSeq,
+    requiredSeq,
+  });
+}
+
+function createTimeoutReadError(
+  requiredSeq: CommitSeq,
+  actualSeq: CommitSeq,
+): Result<ReadGraphResult, ReadConsistencyError> {
+  return error({
+    kind: 'consistency-timeout',
+    message: `Timed out waiting for commitSeq ${requiredSeq} (actual ${actualSeq})`,
+    actualSeq,
+    requiredSeq,
+  });
+}
+
 function checkImmediateReadGate(
   currentSeq: CommitSeq,
   graph: Graph,
@@ -234,6 +265,7 @@ function createWaiterRegistry(
   waitForSeq: (
     requiredSeq: CommitSeq,
     timeoutMs: number,
+    signal?: AbortSignal,
   ) => Promise<Result<ReadGraphResult, ReadConsistencyError>>;
 }> {
   type WaiterSettle = (result: Result<ReadGraphResult, ReadConsistencyError>) => boolean;
@@ -269,7 +301,12 @@ function createWaiterRegistry(
   const waitForSeq = (
     requiredSeq: CommitSeq,
     timeoutMs: number,
+    signal?: AbortSignal,
   ): Promise<Result<ReadGraphResult, ReadConsistencyError>> => {
+    if (signal?.aborted) {
+      return Promise.resolve(createAbortedReadError(requiredSeq, getHeadCommitSeq()));
+    }
+
     const immediate = checkImmediateReadGate(
       getHeadCommitSeq(),
       getGraph(),
@@ -285,26 +322,26 @@ function createWaiterRegistry(
       const settledCell = { current: false };
       const timerCell = { current: undefined as ReturnType<typeof setTimeout> | undefined };
 
+      const onAbort = () => settle(createAbortedReadError(requiredSeq, getHeadCommitSeq()));
+
       const settle: WaiterSettle = (result) => {
         if (settledCell.current) return false;
         settledCell.current = true;
         if (timerCell.current !== undefined) clearTimeout(timerCell.current);
+        if (signal !== undefined) signal.removeEventListener('abort', onAbort);
         removeWaiter(waiterId);
         resolve(result);
         return true;
       };
 
-      timerCell.current = setTimeout(() => {
-        const actualSeq = getHeadCommitSeq();
-        return settle(
-          error({
-            kind: 'consistency-timeout',
-            message: `Timed out waiting for commitSeq ${requiredSeq} (actual ${actualSeq})`,
-            actualSeq,
-            requiredSeq,
-          }),
-        );
-      }, timeoutMs);
+      timerCell.current = setTimeout(
+        () => settle(createTimeoutReadError(requiredSeq, getHeadCommitSeq())),
+        timeoutMs,
+      );
+
+      if (signal !== undefined) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
 
       waiterSeqsCell.current = new Map([...waiterSeqsCell.current, [waiterId, requiredSeq]]);
       waiterSettlesCell.current = new Map([...waiterSettlesCell.current, [waiterId, settle]]);
@@ -486,6 +523,7 @@ async function executeSessionRead(
   waitForSeq: (
     requiredSeq: CommitSeq,
     timeoutMs: number,
+    signal?: AbortSignal,
   ) => Promise<Result<ReadGraphResult, ReadConsistencyError>>,
   load: () => Promise<Result<Graph, Error>>,
   fenceLinearizable: () => Promise<Result<Graph, Error>>,
@@ -509,7 +547,11 @@ async function executeSessionRead(
     }
   }
   if (consistency?.minCommitSeq !== undefined) {
-    return waitForSeq(consistency.minCommitSeq, consistency.timeoutMs ?? DEFAULT_READ_TIMEOUT_MS);
+    return waitForSeq(
+      consistency.minCommitSeq,
+      consistency.timeoutMs ?? DEFAULT_READ_TIMEOUT_MS,
+      consistency.signal,
+    );
   }
   return ok({
     graph: currentGraphCell.current,

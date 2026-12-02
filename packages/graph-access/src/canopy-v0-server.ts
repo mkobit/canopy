@@ -10,6 +10,7 @@ import type {
   Graph,
   GraphEvent,
   GraphSession,
+  Instant,
   Node,
   NodeId,
   PropertyDefinition,
@@ -46,13 +47,16 @@ import {
   createGraphSession,
   createIndexedReadModel,
   createInstant,
+  createMergeState,
   createNodeId,
   decodeStoredEvent,
   err,
   extractPropertyTypeDefinition,
   fromThrowable,
-  getGraphAt,
+  getGraphSnapshotAt,
+  mergeEvents,
   ok,
+  parseInstant,
 } from '@canopy/graph';
 import {
   executeQuery as executeQueryEngine,
@@ -123,7 +127,12 @@ export interface CanopyV0RouteRequest {
   readonly path: string;
   readonly body?: unknown;
   readonly query?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly signal?: AbortSignal | undefined;
 }
+
+type CanopyV0HandlerOptions = Readonly<{
+  signal?: AbortSignal | undefined;
+}>;
 
 export interface CanopyV0RouteResponse {
   readonly status: number;
@@ -308,7 +317,8 @@ const createGraphSummary = (state: ManagedV0GraphState): CanopyV0GraphSummary =>
 
 const mapReadConsistencyError = (readError: ReadConsistencyError): GraphAccessErrorCategory => {
   switch (readError.kind) {
-    case 'consistency-timeout': {
+    case 'consistency-timeout':
+    case 'consistency-aborted': {
       return 'CONCURRENCY_CONFLICT';
     }
     case 'not-found': {
@@ -326,46 +336,156 @@ const mapReadConsistencyError = (readError: ReadConsistencyError): GraphAccessEr
   }
 };
 
+const DEFAULT_READ_WAIT_TIMEOUT_MS = 5000;
+
 const toSessionReadConsistency = (
   consistency: CanopyV0ReadConsistency | undefined,
+  parsedAtTimestamp?: Instant,
+  signal?: AbortSignal,
 ): ReadConsistency => ({
   ...(consistency?.minCommitSeq !== undefined && {
     minCommitSeq: asCommitSeq(consistency.minCommitSeq),
-    timeoutMs: 0,
+    timeoutMs: consistency.timeoutMs ?? DEFAULT_READ_WAIT_TIMEOUT_MS,
   }),
   ...(consistency?.atCommitSeq !== undefined && {
     atCommitSeq: asCommitSeq(consistency.atCommitSeq),
   }),
-  ...(consistency?.atTimestamp !== undefined && {
-    atTimestamp: createInstant(Temporal.Instant.from(consistency.atTimestamp)),
+  ...(parsedAtTimestamp !== undefined && {
+    atTimestamp: parsedAtTimestamp,
   }),
   ...(consistency?.linearizable !== undefined && { linearizable: consistency.linearizable }),
+  ...(signal !== undefined && { signal }),
 });
+
+const hasEntitySeqs = (
+  value: Readonly<{ graph: Graph; commitSeq: number }>,
+): value is Readonly<{
+  graph: Graph;
+  commitSeq: number;
+  entitySeqs: ReadonlyMap<string, number>;
+}> => 'entitySeqs' in value && value.entitySeqs instanceof Map;
+
+const computeEntitySeqsFromCommitLog = (
+  commitLog: readonly CommittedV0BatchRecord[],
+  upToCommitSeq: number,
+): ReadonlyMap<string, number> => {
+  const emptyGraph = createGraph(asGraphId('snapshot'), 'snapshot');
+  if (!emptyGraph.ok) {
+    return new Map();
+  }
+  const events = commitLog
+    .filter((entry) => entry.commitSeq <= upToCommitSeq)
+    .flatMap((entry) => entry.events);
+  return mergeEvents(createMergeState(), emptyGraph.value, events).state.entitySeqs;
+};
+
+const resolveSessionConsistentGraph = async (
+  state: ManagedV0GraphState,
+  session: GraphSession,
+  consistency: CanopyV0ReadConsistency | undefined,
+  parsedAtTimestamp: Instant | undefined,
+  signal?: AbortSignal,
+): Promise<
+  GraphAccessResponse<
+    Readonly<{ graph: Graph; commitSeq: number; entitySeqs: ReadonlyMap<string, number> }>
+  >
+> => {
+  const readResult = await session.readGraph(
+    toSessionReadConsistency(consistency, parsedAtTimestamp, signal),
+  );
+  if (!readResult.ok) {
+    return err(
+      createGraphAccessError(mapReadConsistencyError(readResult.error), readResult.error.message),
+    );
+  }
+  const isHistorical = consistency?.atCommitSeq !== undefined || parsedAtTimestamp !== undefined;
+  if (!isHistorical) {
+    return ok({
+      graph: readResult.value.graph,
+      commitSeq: readResult.value.commitSeq,
+      entitySeqs: session.entitySeqs(),
+    });
+  }
+  if (hasEntitySeqs(readResult.value)) {
+    return ok({
+      graph: readResult.value.graph,
+      commitSeq: readResult.value.commitSeq,
+      entitySeqs: readResult.value.entitySeqs,
+    });
+  }
+  const target =
+    consistency?.atCommitSeq === undefined
+      ? parsedAtTimestamp === undefined
+        ? undefined
+        : { timestamp: parsedAtTimestamp }
+      : { commitSeq: asCommitSeq(consistency.atCommitSeq) };
+  if (target && state.eventLogStore) {
+    const snapshotResult = await getGraphSnapshotAt(state.eventLogStore, state.graphId, target);
+    if (snapshotResult.ok) {
+      return ok(snapshotResult.value);
+    }
+  }
+  return ok({
+    graph: readResult.value.graph,
+    commitSeq: readResult.value.commitSeq,
+    entitySeqs: computeEntitySeqsFromCommitLog(state.commitLog, readResult.value.commitSeq),
+  });
+};
 
 const resolveConsistentGraph = async (
   state: ManagedV0GraphState,
   consistency: CanopyV0ReadConsistency | undefined,
-): Promise<GraphAccessResponse<Readonly<{ graph: Graph; commitSeq: number }>>> => {
+  signal?: AbortSignal,
+): Promise<
+  GraphAccessResponse<
+    Readonly<{ graph: Graph; commitSeq: number; entitySeqs: ReadonlyMap<string, number> }>
+  >
+> => {
+  if (consistency?.atCommitSeq !== undefined && consistency?.atTimestamp !== undefined) {
+    return err(
+      createGraphAccessError(
+        'VALIDATION_ERROR',
+        'atCommitSeq and atTimestamp are mutually exclusive',
+      ),
+    );
+  }
+  const parsedTimestampResult =
+    consistency?.atTimestamp === undefined ? undefined : parseInstant(consistency.atTimestamp);
+  if (parsedTimestampResult && !parsedTimestampResult.ok) {
+    return err(createGraphAccessError('VALIDATION_ERROR', parsedTimestampResult.error.message));
+  }
+  const parsedAtTimestamp = parsedTimestampResult?.ok ? parsedTimestampResult.value : undefined;
+
   if (state.session) {
-    const readResult = await state.session.readGraph(toSessionReadConsistency(consistency));
-    return readResult.ok
-      ? ok(readResult.value)
-      : err(
-          createGraphAccessError(
-            mapReadConsistencyError(readResult.error),
-            readResult.error.message,
-          ),
-        );
+    return resolveSessionConsistentGraph(
+      state,
+      state.session,
+      consistency,
+      parsedAtTimestamp,
+      signal,
+    );
   }
   if (consistency?.atCommitSeq !== undefined) {
     if (consistency.atCommitSeq === 0 && state.commitLog.length === 0) {
-      return ok({ graph: currentGraphOf(state), commitSeq: 0 });
+      return ok({ graph: currentGraphOf(state), commitSeq: 0, entitySeqs: new Map() });
+    }
+    if (state.eventLogStore) {
+      const snapshotResult = await getGraphSnapshotAt(state.eventLogStore, state.graphId, {
+        commitSeq: asCommitSeq(consistency.atCommitSeq),
+      });
+      return snapshotResult.ok
+        ? ok(snapshotResult.value)
+        : err(createGraphAccessError('NOT_FOUND', snapshotResult.error.message));
     }
     const matching = state.commitLog.findLast(
       (entry) => entry.commitSeq <= (consistency.atCommitSeq ?? 0),
     );
     return matching
-      ? ok({ graph: matching.snapshotGraph, commitSeq: matching.commitSeq })
+      ? ok({
+          graph: matching.snapshotGraph,
+          commitSeq: matching.commitSeq,
+          entitySeqs: computeEntitySeqsFromCommitLog(state.commitLog, matching.commitSeq),
+        })
       : err(
           createGraphAccessError(
             'NOT_FOUND',
@@ -373,12 +493,12 @@ const resolveConsistentGraph = async (
           ),
         );
   }
-  if (consistency?.atTimestamp !== undefined && state.eventLogStore) {
-    const snapshotResult = await getGraphAt(state.eventLogStore, state.graphId, {
-      timestamp: createInstant(Temporal.Instant.from(consistency.atTimestamp)),
+  if (parsedAtTimestamp !== undefined && state.eventLogStore) {
+    const snapshotResult = await getGraphSnapshotAt(state.eventLogStore, state.graphId, {
+      timestamp: parsedAtTimestamp,
     });
     return snapshotResult.ok
-      ? ok({ graph: snapshotResult.value, commitSeq: state.headCommitSeq })
+      ? ok(snapshotResult.value)
       : err(createGraphAccessError('INTERNAL_ERROR', snapshotResult.error.message));
   }
   return consistency?.minCommitSeq !== undefined && consistency.minCommitSeq > state.headCommitSeq
@@ -388,7 +508,11 @@ const resolveConsistentGraph = async (
           `Graph commitSeq ${state.headCommitSeq} has not reached minCommitSeq ${consistency.minCommitSeq}`,
         ),
       )
-    : ok({ graph: currentGraphOf(state), commitSeq: state.headCommitSeq });
+    : ok({
+        graph: currentGraphOf(state),
+        commitSeq: state.headCommitSeq,
+        entitySeqs: state.entitySeqs,
+      });
 };
 
 const buildCreateNodeEvent = (
@@ -781,10 +905,12 @@ const commitOperationsToGraphState = async (
   );
   if (!compiled.ok) return compiled;
 
+  const eventLogStore =
+    state.eventLogStore ?? (state.session ? undefined : createEmbeddedEventLogStore());
   const session =
     state.session ??
     createGraphSession(
-      state.eventLogStore ?? createEmbeddedEventLogStore(),
+      eventLogStore ?? createEmbeddedEventLogStore(),
       asGraphId(state.graphId),
       asDeviceId(provenance.deviceId),
     );
@@ -808,9 +934,12 @@ const commitOperationsToGraphState = async (
     );
   }
 
+  const nextBaseState: ManagedV0GraphState =
+    eventLogStore === undefined ? state : { ...state, eventLogStore };
+
   return ok(
     buildCommittedGraphResult(
-      state,
+      nextBaseState,
       session,
       commitResult.value,
       operations.length === 0 ? batchId : commitResult.value.batchId,
@@ -1304,10 +1433,14 @@ const createGraphsHandlers = (registry: GraphRegistryStore): CanopyV0ServiceHand
       return ok(createGraphSummary(newState));
     });
   },
-  getGraph: async (request: CanopyV0GetGraphRequest) => {
+  getGraph: async (request: CanopyV0GetGraphRequest, options?: CanopyV0HandlerOptions) => {
     const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
     if (!stateResult.ok) return stateResult;
-    const consistent = await resolveConsistentGraph(stateResult.value, request.consistency);
+    const consistent = await resolveConsistentGraph(
+      stateResult.value,
+      request.consistency,
+      options?.signal,
+    );
     if (!consistent.ok) return consistent;
     const summary = createGraphSummary(stateResult.value);
     return ok({
@@ -1532,10 +1665,15 @@ const createTransactionsHandlers = (
 const handleQueryNodes = async (
   registry: GraphRegistryStore,
   request: CanopyV0QueryNodesRequest,
+  options?: CanopyV0HandlerOptions,
 ) => {
   const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
   if (!stateResult.ok) return stateResult;
-  const consistent = await resolveConsistentGraph(stateResult.value, request.consistency);
+  const consistent = await resolveConsistentGraph(
+    stateResult.value,
+    request.consistency,
+    options?.signal,
+  );
   if (!consistent.ok) return consistent;
   const graph = consistent.value.graph;
 
@@ -1545,7 +1683,7 @@ const handleQueryNodes = async (
       ? ok({
           graphId: request.graphId,
           appliedCommitSeq: consistent.value.commitSeq,
-          nodes: [toNodeRecord(found, stateResult.value.entitySeqs)],
+          nodes: [toNodeRecord(found, consistent.value.entitySeqs)],
         })
       : err(createGraphAccessError('NOT_FOUND', `Node not found: ${request.nodeId}`));
   }
@@ -1568,7 +1706,7 @@ const handleQueryNodes = async (
     return ok({
       graphId: request.graphId,
       appliedCommitSeq: consistent.value.commitSeq,
-      nodes: limited.map((node) => toNodeRecord(node, stateResult.value.entitySeqs)),
+      nodes: limited.map((node) => toNodeRecord(node, consistent.value.entitySeqs)),
     });
   }
 
@@ -1587,7 +1725,7 @@ const handleQueryNodes = async (
         graphId: request.graphId,
         appliedCommitSeq: consistent.value.commitSeq,
         nodes: queryResult.value.nodes.map((node) =>
-          toNodeRecord(node, stateResult.value.entitySeqs),
+          toNodeRecord(node, consistent.value.entitySeqs),
         ),
       })
     : err(createGraphAccessError('INTERNAL_ERROR', queryResult.error.message));
@@ -1596,10 +1734,15 @@ const handleQueryNodes = async (
 const handleQueryEdges = async (
   registry: GraphRegistryStore,
   request: CanopyV0QueryEdgesRequest,
+  options?: CanopyV0HandlerOptions,
 ) => {
   const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
   if (!stateResult.ok) return stateResult;
-  const consistent = await resolveConsistentGraph(stateResult.value, request.consistency);
+  const consistent = await resolveConsistentGraph(
+    stateResult.value,
+    request.consistency,
+    options?.signal,
+  );
   if (!consistent.ok) return consistent;
   const graph = consistent.value.graph;
 
@@ -1609,7 +1752,7 @@ const handleQueryEdges = async (
       ? ok({
           graphId: request.graphId,
           appliedCommitSeq: consistent.value.commitSeq,
-          edges: [toEdgeRecord(found, stateResult.value.entitySeqs)],
+          edges: [toEdgeRecord(found, consistent.value.entitySeqs)],
         })
       : err(createGraphAccessError('NOT_FOUND', `Edge not found: ${request.edgeId}`));
   }
@@ -1624,17 +1767,22 @@ const handleQueryEdges = async (
         (request.targetNodeId === undefined || edge.target === request.targetNodeId),
     )
     .slice(0, limit)
-    .map((edge) => toEdgeRecord(edge, stateResult.value.entitySeqs));
+    .map((edge) => toEdgeRecord(edge, consistent.value.entitySeqs));
   return ok({ graphId: request.graphId, appliedCommitSeq: consistent.value.commitSeq, edges });
 };
 
 const handleLookupProperties = async (
   registry: GraphRegistryStore,
   request: CanopyV0LookupPropertiesRequest,
+  options?: CanopyV0HandlerOptions,
 ) => {
   const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
   if (!stateResult.ok) return stateResult;
-  const consistent = await resolveConsistentGraph(stateResult.value, request.consistency);
+  const consistent = await resolveConsistentGraph(
+    stateResult.value,
+    request.consistency,
+    options?.signal,
+  );
   if (!consistent.ok) return consistent;
   const graph = consistent.value.graph;
   const entity =
@@ -1670,13 +1818,18 @@ const handleTraverseGraph = async (
   registry: GraphRegistryStore,
   context: GraphAccessContext,
   request: CanopyV0TraverseGraphRequest,
+  options?: CanopyV0HandlerOptions,
 ) => {
   const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
   if (!stateResult.ok) return stateResult;
   if (request.startNodeIds.length === 0) {
     return err(createGraphAccessError('VALIDATION_ERROR', 'startNodeIds must not be empty'));
   }
-  const consistent = await resolveConsistentGraph(stateResult.value, request.consistency);
+  const consistent = await resolveConsistentGraph(
+    stateResult.value,
+    request.consistency,
+    options?.signal,
+  );
   if (!consistent.ok) return consistent;
   const maxDepth = Math.min(
     request.maxDepth ?? context.limits?.maxQueryDepth ?? 10,
@@ -1698,12 +1851,8 @@ const handleTraverseGraph = async (
     ? ok({
         graphId: request.graphId,
         appliedCommitSeq: consistent.value.commitSeq,
-        nodes: traversal.value.nodes.map((node) =>
-          toNodeRecord(node, stateResult.value.entitySeqs),
-        ),
-        edges: traversal.value.edges.map((edge) =>
-          toEdgeRecord(edge, stateResult.value.entitySeqs),
-        ),
+        nodes: traversal.value.nodes.map((node) => toNodeRecord(node, consistent.value.entitySeqs)),
+        edges: traversal.value.edges.map((edge) => toEdgeRecord(edge, consistent.value.entitySeqs)),
       })
     : traversal;
 };
@@ -1711,10 +1860,15 @@ const handleTraverseGraph = async (
 const handleExecuteStoredQuery = async (
   registry: GraphRegistryStore,
   request: CanopyV0ExecuteStoredQueryRequest,
+  options?: CanopyV0HandlerOptions,
 ) => {
   const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
   if (!stateResult.ok) return stateResult;
-  const consistent = await resolveConsistentGraph(stateResult.value, request.consistency);
+  const consistent = await resolveConsistentGraph(
+    stateResult.value,
+    request.consistency,
+    options?.signal,
+  );
   if (!consistent.ok) return consistent;
   const queryDefinition = getQueryDefinition(consistent.value.graph, asNodeId(request.queryNodeId));
   if (!queryDefinition.ok) {
@@ -1726,8 +1880,8 @@ const handleExecuteStoredQuery = async (
         graphId: request.graphId,
         queryNodeId: request.queryNodeId,
         appliedCommitSeq: consistent.value.commitSeq,
-        nodes: executed.value.nodes.map((node) => toNodeRecord(node, stateResult.value.entitySeqs)),
-        edges: executed.value.edges.map((edge) => toEdgeRecord(edge, stateResult.value.entitySeqs)),
+        nodes: executed.value.nodes.map((node) => toNodeRecord(node, consistent.value.entitySeqs)),
+        edges: executed.value.edges.map((edge) => toEdgeRecord(edge, consistent.value.entitySeqs)),
       })
     : err(createGraphAccessError('INTERNAL_ERROR', executed.error.message));
 };
@@ -1739,20 +1893,41 @@ const handleGetHistorySnapshot = async (
   const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
   if (!stateResult.ok) return stateResult;
   const state = stateResult.value;
-  if (request.atEventId !== undefined && state.eventLogStore) {
-    const snapshotResult = await getGraphAt(state.eventLogStore, state.graphId, {
+  const selectorCount = [
+    request.atEventId !== undefined,
+    request.atCommitSeq !== undefined,
+    request.atTimestamp !== undefined,
+  ].filter(Boolean).length;
+  if (selectorCount > 1) {
+    return err(
+      createGraphAccessError(
+        'VALIDATION_ERROR',
+        'atEventId, atCommitSeq, and atTimestamp are mutually exclusive',
+      ),
+    );
+  }
+  if (request.atEventId !== undefined) {
+    if (!state.eventLogStore) {
+      return err(
+        createGraphAccessError(
+          'NOT_FOUND',
+          `Event log store unavailable for atEventId ${request.atEventId}`,
+        ),
+      );
+    }
+    const snapshotResult = await getGraphSnapshotAt(state.eventLogStore, state.graphId, {
       eventId: asEventId(request.atEventId),
     });
     return snapshotResult.ok
       ? ok({
           graphId: request.graphId,
-          snapshotCommitSeq: state.headCommitSeq,
-          revision: snapshotResult.value.revision,
-          nodes: [...snapshotResult.value.nodes.values()].map((node) =>
-            toNodeRecord(node, state.entitySeqs),
+          snapshotCommitSeq: snapshotResult.value.commitSeq,
+          revision: snapshotResult.value.graph.revision,
+          nodes: [...snapshotResult.value.graph.nodes.values()].map((node) =>
+            toNodeRecord(node, snapshotResult.value.entitySeqs),
           ),
-          edges: [...snapshotResult.value.edges.values()].map((edge) =>
-            toEdgeRecord(edge, state.entitySeqs),
+          edges: [...snapshotResult.value.graph.edges.values()].map((edge) =>
+            toEdgeRecord(edge, snapshotResult.value.entitySeqs),
           ),
         })
       : err(createGraphAccessError('INTERNAL_ERROR', snapshotResult.error.message));
@@ -1767,10 +1942,10 @@ const handleGetHistorySnapshot = async (
         snapshotCommitSeq: consistent.value.commitSeq,
         revision: consistent.value.graph.revision,
         nodes: [...consistent.value.graph.nodes.values()].map((node) =>
-          toNodeRecord(node, state.entitySeqs),
+          toNodeRecord(node, consistent.value.entitySeqs),
         ),
         edges: [...consistent.value.graph.edges.values()].map((edge) =>
-          toEdgeRecord(edge, state.entitySeqs),
+          toEdgeRecord(edge, consistent.value.entitySeqs),
         ),
       })
     : consistent;
@@ -1780,19 +1955,28 @@ const createQueriesHandlers = (
   registry: GraphRegistryStore,
   context: GraphAccessContext,
 ): CanopyV0ServiceHandlers['queries'] => ({
-  queryNodes: (request) => handleQueryNodes(registry, request),
-  queryEdges: (request) => handleQueryEdges(registry, request),
-  lookupProperties: (request) => handleLookupProperties(registry, request),
-  traverseGraph: (request) => handleTraverseGraph(registry, context, request),
-  executeStoredQuery: (request) => handleExecuteStoredQuery(registry, request),
+  queryNodes: (request, options?: CanopyV0HandlerOptions) =>
+    handleQueryNodes(registry, request, options),
+  queryEdges: (request, options?: CanopyV0HandlerOptions) =>
+    handleQueryEdges(registry, request, options),
+  lookupProperties: (request, options?: CanopyV0HandlerOptions) =>
+    handleLookupProperties(registry, request, options),
+  traverseGraph: (request, options?: CanopyV0HandlerOptions) =>
+    handleTraverseGraph(registry, context, request, options),
+  executeStoredQuery: (request, options?: CanopyV0HandlerOptions) =>
+    handleExecuteStoredQuery(registry, request, options),
   getHistorySnapshot: (request) => handleGetHistorySnapshot(registry, request),
 });
 
 const createViewsHandlers = (registry: GraphRegistryStore): CanopyV0ServiceHandlers['views'] => ({
-  resolveView: async (request: CanopyV0ResolveViewRequest) => {
+  resolveView: async (request: CanopyV0ResolveViewRequest, options?: CanopyV0HandlerOptions) => {
     const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
     if (!stateResult.ok) return stateResult;
-    const consistent = await resolveConsistentGraph(stateResult.value, request.consistency);
+    const consistent = await resolveConsistentGraph(
+      stateResult.value,
+      request.consistency,
+      options?.signal,
+    );
     if (!consistent.ok) return consistent;
     const graph = consistent.value.graph;
 
@@ -1816,7 +2000,7 @@ const createViewsHandlers = (registry: GraphRegistryStore): CanopyV0ServiceHandl
       graph,
       viewRecord,
       request,
-      stateResult.value.entitySeqs,
+      consistent.value.entitySeqs,
     );
     return ok({
       graphId: request.graphId,
@@ -1828,20 +2012,34 @@ const createViewsHandlers = (registry: GraphRegistryStore): CanopyV0ServiceHandl
       nodes,
     });
   },
-  getViewDefinition: async (request: CanopyV0GetViewDefinitionRequest) => {
+  getViewDefinition: async (
+    request: CanopyV0GetViewDefinitionRequest,
+    options?: CanopyV0HandlerOptions,
+  ) => {
     const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
     if (!stateResult.ok) return stateResult;
-    const consistent = await resolveConsistentGraph(stateResult.value, request.consistency);
+    const consistent = await resolveConsistentGraph(
+      stateResult.value,
+      request.consistency,
+      options?.signal,
+    );
     if (!consistent.ok) return consistent;
     const node = consistent.value.graph.nodes.get(asNodeId(request.viewNodeId));
     return node?.shape === SYSTEM_IDS.VIEW_DEFINITION
       ? ok(extractViewDefinitionRecord(node))
       : err(createGraphAccessError('NOT_FOUND', `ViewDefinition not found: ${request.viewNodeId}`));
   },
-  resolveSetting: async (request: CanopyV0ResolveSettingRequest) => {
+  resolveSetting: async (
+    request: CanopyV0ResolveSettingRequest,
+    options?: CanopyV0HandlerOptions,
+  ) => {
     const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
     if (!stateResult.ok) return stateResult;
-    const consistent = await resolveConsistentGraph(stateResult.value, request.consistency);
+    const consistent = await resolveConsistentGraph(
+      stateResult.value,
+      request.consistency,
+      options?.signal,
+    );
     if (!consistent.ok) return consistent;
     const resolved = resolveSettingFromGraph(consistent.value.graph, request);
     return ok({
@@ -1916,10 +2114,14 @@ const handleInstallBundle = (registry: GraphRegistryStore, request: CanopyV0Inst
 const createBundlesHandlers = (
   registry: GraphRegistryStore,
 ): CanopyV0ServiceHandlers['bundles'] => ({
-  listBundles: async (request: CanopyV0ListBundlesRequest) => {
+  listBundles: async (request: CanopyV0ListBundlesRequest, options?: CanopyV0HandlerOptions) => {
     const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
     if (!stateResult.ok) return stateResult;
-    const consistent = await resolveConsistentGraph(stateResult.value, request.consistency);
+    const consistent = await resolveConsistentGraph(
+      stateResult.value,
+      request.consistency,
+      options?.signal,
+    );
     return consistent.ok
       ? ok({
           graphId: request.graphId,
@@ -1929,10 +2131,14 @@ const createBundlesHandlers = (
       : consistent;
   },
   installBundle: (request) => handleInstallBundle(registry, request),
-  getSchema: async (request: CanopyV0GetSchemaRequest) => {
+  getSchema: async (request: CanopyV0GetSchemaRequest, options?: CanopyV0HandlerOptions) => {
     const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
     if (!stateResult.ok) return stateResult;
-    const consistent = await resolveConsistentGraph(stateResult.value, request.consistency);
+    const consistent = await resolveConsistentGraph(
+      stateResult.value,
+      request.consistency,
+      options?.signal,
+    );
     return consistent.ok
       ? ok({
           graphId: request.graphId,
@@ -2178,10 +2384,11 @@ const parseQueryParameters = (
     ...(queryMap.linearizable !== undefined && {
       linearizable: queryMap.linearizable === 'true',
     }),
+    ...(queryMap.timeoutMs !== undefined && { timeoutMs: Number(queryMap.timeoutMs) }),
   };
 
   const baseEntries = Object.entries(queryMap)
-    .filter(([key]) => key !== 'minCommitSeq' && key !== 'linearizable')
+    .filter(([key]) => !['minCommitSeq', 'linearizable', 'timeoutMs'].includes(key))
     .map(([key, value]) => [key, numericFields.has(key) ? Number(value) : value] as const);
 
   return {
@@ -2194,8 +2401,14 @@ const dispatchRouteOperation = (
   handlers: CanopyV0ServiceHandlers,
   route: CanopyV0RouteDescriptor,
   payload: unknown,
+  signal?: AbortSignal,
 ): Promise<GraphAccessResponse<unknown>> => {
+  type SignalAwareHandler = (
+    request: never,
+    options?: CanopyV0HandlerOptions,
+  ) => Promise<GraphAccessResponse<unknown>>;
   const input = payload as never;
+  const options: CanopyV0HandlerOptions | undefined = signal === undefined ? undefined : { signal };
   switch (route.id) {
     case 'Graphs.listGraphs': {
       return handlers.graphs.listGraphs(input);
@@ -2204,7 +2417,7 @@ const dispatchRouteOperation = (
       return handlers.graphs.createGraph(input);
     }
     case 'Graphs.getGraph': {
-      return handlers.graphs.getGraph(input);
+      return (handlers.graphs.getGraph as SignalAwareHandler)(input, options);
     }
     case 'Graphs.deleteGraph': {
       return handlers.graphs.deleteGraph(input);
@@ -2228,40 +2441,40 @@ const dispatchRouteOperation = (
       return handlers.transactions.discardDraft(input);
     }
     case 'Queries.queryNodes': {
-      return handlers.queries.queryNodes(input);
+      return (handlers.queries.queryNodes as SignalAwareHandler)(input, options);
     }
     case 'Queries.queryEdges': {
-      return handlers.queries.queryEdges(input);
+      return (handlers.queries.queryEdges as SignalAwareHandler)(input, options);
     }
     case 'Queries.lookupProperties': {
-      return handlers.queries.lookupProperties(input);
+      return (handlers.queries.lookupProperties as SignalAwareHandler)(input, options);
     }
     case 'Queries.traverseGraph': {
-      return handlers.queries.traverseGraph(input);
+      return (handlers.queries.traverseGraph as SignalAwareHandler)(input, options);
     }
     case 'Queries.executeStoredQuery': {
-      return handlers.queries.executeStoredQuery(input);
+      return (handlers.queries.executeStoredQuery as SignalAwareHandler)(input, options);
     }
     case 'Queries.getHistorySnapshot': {
       return handlers.queries.getHistorySnapshot(input);
     }
     case 'Views.resolveView': {
-      return handlers.views.resolveView(input);
+      return (handlers.views.resolveView as SignalAwareHandler)(input, options);
     }
     case 'Views.getViewDefinition': {
-      return handlers.views.getViewDefinition(input);
+      return (handlers.views.getViewDefinition as SignalAwareHandler)(input, options);
     }
     case 'Views.resolveSetting': {
-      return handlers.views.resolveSetting(input);
+      return (handlers.views.resolveSetting as SignalAwareHandler)(input, options);
     }
     case 'Bundles.listBundles': {
-      return handlers.bundles.listBundles(input);
+      return (handlers.bundles.listBundles as SignalAwareHandler)(input, options);
     }
     case 'Bundles.installBundle': {
       return handlers.bundles.installBundle(input);
     }
     case 'Bundles.getSchema': {
-      return handlers.bundles.getSchema(input);
+      return (handlers.bundles.getSchema as SignalAwareHandler)(input, options);
     }
     case 'Bundles.registerShapeMigration': {
       return handlers.bundles.registerShapeMigration(input);
@@ -2308,7 +2521,12 @@ export const createCanopyV0ServerRouter = (
       ...bodyObject,
       ...matched.pathParameters,
     };
-    const result = await dispatchRouteOperation(handlers, matched.route, mergedPayload);
+    const result = await dispatchRouteOperation(
+      handlers,
+      matched.route,
+      mergedPayload,
+      request.signal,
+    );
     const status = result.ok ? 200 : ERROR_CATEGORY_TO_STATUS[result.error.category];
     return { status, body: result };
   },

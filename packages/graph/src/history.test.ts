@@ -1,11 +1,17 @@
 import { describe, it, expect } from 'bun:test';
-import { maxEventIdForTimestamp, incrementEventId, getGraphAt } from './history';
+import {
+  maxEventIdForTimestamp,
+  incrementEventId,
+  getGraphAt,
+  getGraphSnapshotAt,
+} from './history';
 import type { EventLogStore, EventLogQueryOptions } from './event-log';
 import type { GraphEvent } from './events';
 import { ok } from './result';
 import {
   unwrap,
   createEventId,
+  asCommitSeq,
   asShapeId,
   asDeviceId,
   asEventId,
@@ -14,6 +20,7 @@ import {
   asGraphId,
   asNodeId,
   type NodeCreated,
+  type NodePropertiesUpdated,
 } from './index';
 
 function createTestEventLog(): EventLogStore {
@@ -208,6 +215,62 @@ describe('time-travel', () => {
 
       // 48 bootstrap + 3 new
       expect(graph.nodes.size).toBe(51);
+    });
+  });
+
+  describe('getGraphSnapshotAt', () => {
+    const graphId = asGraphId('snapshot-graph-id');
+    const deviceId = asDeviceId('00000000-0000-0000-0000-000000000000');
+
+    it('returns historical commitSeq and entitySeqs across commitSeq, eventId, and timestamp targets', async () => {
+      const store = createTestEventLog();
+      const nodeId = asNodeId('node-rev');
+      const t1 = unwrap(parseInstant('2024-01-01T10:01:00.000Z'));
+      const t2 = unwrap(parseInstant('2024-01-01T10:02:00.000Z'));
+      const eventId1 = asEventId(
+        `${Temporal.Instant.from(t1).epochMilliseconds.toString(16).padStart(12, '0').slice(0, 8)}-${Temporal.Instant.from(t1).epochMilliseconds.toString(16).padStart(12, '0').slice(8, 12)}-7000-8000-000000000001`,
+      );
+      const eventId2 = asEventId(
+        `${Temporal.Instant.from(t2).epochMilliseconds.toString(16).padStart(12, '0').slice(0, 8)}-${Temporal.Instant.from(t2).epochMilliseconds.toString(16).padStart(12, '0').slice(8, 12)}-7000-8000-000000000002`,
+      );
+
+      const event1: NodeCreated = {
+        type: 'NodeCreated',
+        eventId: eventId1,
+        id: nodeId,
+        shapeId: asShapeId('test-type'),
+        properties: new Map([['title', 'v1']]),
+        timestamp: t1,
+        deviceId,
+        commitSeq: asCommitSeq(1),
+      };
+      const event2: NodePropertiesUpdated = {
+        type: 'NodePropertiesUpdated',
+        eventId: eventId2,
+        id: nodeId,
+        changes: new Map([['title', 'v2']]),
+        timestamp: t2,
+        deviceId,
+        commitSeq: asCommitSeq(2),
+      };
+      await store.appendEvents(graphId, [event1, event2]);
+
+      const byCommit = unwrap(
+        await getGraphSnapshotAt(store, graphId, { commitSeq: asCommitSeq(1) }),
+      );
+      expect(byCommit.commitSeq).toBe(asCommitSeq(1));
+      expect(byCommit.graph.nodes.get(nodeId)?.properties.get('title')).toBe('v1');
+      expect(byCommit.entitySeqs.get(nodeId)).toBe(asCommitSeq(1));
+
+      const byEvent = unwrap(await getGraphSnapshotAt(store, graphId, { eventId: eventId1 }));
+      expect(byEvent.commitSeq).toBe(asCommitSeq(1));
+      expect(byEvent.graph.nodes.get(nodeId)?.properties.get('title')).toBe('v1');
+      expect(byEvent.entitySeqs.get(nodeId)).toBe(asCommitSeq(1));
+
+      const byTimestamp = unwrap(await getGraphSnapshotAt(store, graphId, { timestamp: t1 }));
+      expect(byTimestamp.commitSeq).toBe(asCommitSeq(1));
+      expect(byTimestamp.graph.nodes.get(nodeId)?.properties.get('title')).toBe('v1');
+      expect(byTimestamp.entitySeqs.get(nodeId)).toBe(asCommitSeq(1));
     });
   });
 });

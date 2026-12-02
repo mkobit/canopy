@@ -182,7 +182,7 @@ describe('TypeSpec canopy.v0 server router and client SDK', () => {
 
     const aheadRead = await client.queries.queryNodes({
       graphId,
-      consistency: { minCommitSeq: 2 },
+      consistency: { minCommitSeq: 2, timeoutMs: 0 },
     });
     expect(aheadRead.ok).toBe(false);
     if (!aheadRead.ok) {
@@ -733,5 +733,267 @@ describe('TypeSpec canopy.v0 server router and client SDK', () => {
         constraints: { min: 1 },
       },
     });
+  });
+
+  test('returns accurate historical snapshotCommitSeq and entitySeq across atEventId, atCommitSeq, atTimestamp, and consistency reads', async () => {
+    const { graphId, client } = await setupSdk();
+
+    // Commit 1: create nodes, edge, and a stored query
+    const commit1 = await client.transactions.commitTransaction({
+      graphId,
+      provenance,
+      precondition: { mode: 'unconditional' },
+      operations: [
+        {
+          kind: 'create-node',
+          entityId: 'hist-node-1',
+          properties: [{ key: 'title', valueJson: JSON.stringify('Revision 1') }],
+        },
+        {
+          kind: 'create-node',
+          entityId: 'hist-node-2',
+          properties: [{ key: 'title', valueJson: JSON.stringify('Target') }],
+        },
+        {
+          kind: 'create-edge',
+          entityId: 'hist-edge-1',
+          sourceNodeId: 'hist-node-1',
+          targetNodeId: 'hist-node-2',
+          properties: [{ key: 'weight', valueJson: JSON.stringify(1) }],
+        },
+      ],
+    });
+    expect(commit1.ok).toBe(true);
+    if (!commit1.ok) return;
+    expect(commit1.value.commitSeq).toBe(1);
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const timestampBetweenCommits = createInstant();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    // Commit 2: update node and delete edge
+    const commit2 = await client.transactions.commitTransaction({
+      graphId,
+      provenance,
+      precondition: { mode: 'unconditional' },
+      operations: [
+        {
+          kind: 'update-node-properties',
+          entityId: 'hist-node-1',
+          properties: [{ key: 'title', valueJson: JSON.stringify('Revision 2') }],
+        },
+        {
+          kind: 'delete-edge',
+          entityId: 'hist-edge-1',
+        },
+      ],
+    });
+    expect(commit2.ok).toBe(true);
+    if (!commit2.ok) return;
+    expect(commit2.value.commitSeq).toBe(2);
+
+    const lastEventIdOfCommit1 = commit1.value.committedEventIds.at(-1);
+    expect(lastEventIdOfCommit1).toBeDefined();
+    if (lastEventIdOfCommit1 === undefined) return;
+
+    // 1. Historical snapshots across atCommitSeq, atEventId, and atTimestamp
+    const snapByCommit = await client.queries.getHistorySnapshot({ graphId, atCommitSeq: 1 });
+    const snapByEvent = await client.queries.getHistorySnapshot({
+      graphId,
+      atEventId: lastEventIdOfCommit1,
+    });
+    const snapByTimestamp = await client.queries.getHistorySnapshot({
+      graphId,
+      atTimestamp: timestampBetweenCommits,
+    });
+
+    for (const snap of [snapByCommit, snapByEvent, snapByTimestamp]) {
+      expect(snap.ok).toBe(true);
+      if (!snap.ok) continue;
+      expect(snap.value.snapshotCommitSeq).toBe(1);
+      const node1 = snap.value.nodes.find((n) => n.nodeId === 'hist-node-1');
+      const edge1 = snap.value.edges.find((edge) => edge.edgeId === 'hist-edge-1');
+      expect(node1?.entitySeq).toBe(1);
+      expect(node1?.properties.find((p) => p.key === 'title')?.valueJson).toBe('"Revision 1"');
+      expect(edge1?.entitySeq).toBe(1);
+      expect(edge1?.properties.find((p) => p.key === 'weight')?.valueJson).toBe('1');
+    }
+
+    // 2. Historical consistency reads in queryNodes, queryEdges, traverseGraph, executeStoredQuery, resolveView
+    for (const consistency of [
+      { atCommitSeq: 1 },
+      { atTimestamp: timestampBetweenCommits },
+    ] as const) {
+      const qNodes = await client.queries.queryNodes({
+        graphId,
+        nodeId: 'hist-node-1',
+        consistency,
+      });
+      expect(qNodes.ok).toBe(true);
+      if (qNodes.ok) {
+        expect(qNodes.value.appliedCommitSeq).toBe(1);
+        expect(qNodes.value.nodes[0]?.entitySeq).toBe(1);
+        expect(qNodes.value.nodes[0]?.properties.find((p) => p.key === 'title')?.valueJson).toBe(
+          '"Revision 1"',
+        );
+      }
+
+      const qEdges = await client.queries.queryEdges({
+        graphId,
+        edgeId: 'hist-edge-1',
+        consistency,
+      });
+      expect(qEdges.ok).toBe(true);
+      if (qEdges.ok) {
+        expect(qEdges.value.appliedCommitSeq).toBe(1);
+        expect(qEdges.value.edges[0]?.entitySeq).toBe(1);
+        expect(qEdges.value.edges[0]?.properties.find((p) => p.key === 'weight')?.valueJson).toBe(
+          '1',
+        );
+      }
+
+      const traversal = await client.queries.traverseGraph({
+        graphId,
+        startNodeIds: ['hist-node-1'],
+        direction: 'out',
+        consistency,
+      });
+      expect(traversal.ok).toBe(true);
+      if (traversal.ok) {
+        expect(traversal.value.appliedCommitSeq).toBe(1);
+        expect(traversal.value.nodes.find((n) => n.nodeId === 'hist-node-1')?.entitySeq).toBe(1);
+        expect(traversal.value.edges.find((edge) => edge.edgeId === 'hist-edge-1')?.entitySeq).toBe(
+          1,
+        );
+      }
+
+      const storedQuery = await client.queries.executeStoredQuery({
+        graphId,
+        queryNodeId: SYSTEM_IDS.QUERY_ALL_NODES,
+        consistency,
+      });
+      expect(storedQuery.ok).toBe(true);
+      if (storedQuery.ok) {
+        expect(storedQuery.value.appliedCommitSeq).toBe(1);
+        expect(storedQuery.value.nodes.find((n) => n.nodeId === 'hist-node-1')?.entitySeq).toBe(1);
+      }
+
+      const resolvedView = await client.views.resolveView({
+        graphId,
+        viewNodeId: SYSTEM_IDS.VIEW_ALL_NODES,
+        consistency,
+      });
+      expect(resolvedView.ok).toBe(true);
+      if (!resolvedView.ok) continue;
+      expect(resolvedView.value.appliedCommitSeq).toBe(1);
+      expect(resolvedView.value.nodes.find((n) => n.nodeId === 'hist-node-1')?.entitySeq).toBe(1);
+    }
+
+    // 3. Validation errors for mutually exclusive snapshot selectors and malformed atTimestamp
+    const multiSelector = await client.queries.getHistorySnapshot({
+      graphId,
+      atCommitSeq: 1,
+      atEventId: lastEventIdOfCommit1,
+    });
+    expect(multiSelector.ok).toBe(false);
+    if (!multiSelector.ok) {
+      expect(multiSelector.error.category).toBe('VALIDATION_ERROR');
+    }
+
+    const malformedTimestampSnap = await client.queries.getHistorySnapshot({
+      graphId,
+      atTimestamp: 'not-a-timestamp',
+    });
+    expect(malformedTimestampSnap.ok).toBe(false);
+    if (!malformedTimestampSnap.ok) {
+      expect(malformedTimestampSnap.error.category).toBe('VALIDATION_ERROR');
+    }
+
+    const malformedTimestampQuery = await client.queries.queryNodes({
+      graphId,
+      nodeId: 'hist-node-1',
+      consistency: { atTimestamp: 'not-a-timestamp' },
+    });
+    expect(malformedTimestampQuery.ok).toBe(false);
+    if (!malformedTimestampQuery.ok) {
+      expect(malformedTimestampQuery.error.category).toBe('VALIDATION_ERROR');
+    }
+
+    // 4. Stale historical entitySeq (1) is rejected with CONCURRENCY_CONFLICT on entity-cas write
+    const staleCasWrite = await client.transactions.commitTransaction({
+      graphId,
+      provenance,
+      precondition: {
+        mode: 'entity-cas',
+        expectedEntitySeq: [{ entityId: 'hist-node-1', expectedSeq: 1 }],
+      },
+      operations: [
+        {
+          kind: 'update-node-properties',
+          entityId: 'hist-node-1',
+          properties: [{ key: 'title', valueJson: JSON.stringify('Should fail') }],
+        },
+      ],
+    });
+    expect(staleCasWrite.ok).toBe(false);
+    if (!staleCasWrite.ok) {
+      expect(staleCasWrite.error.category).toBe('CONCURRENCY_CONFLICT');
+    }
+  });
+
+  test('supports bounded wait, timeout, and AbortSignal cancellation for minCommitSeq reads', async () => {
+    const { graphId, client } = await setupSdk();
+
+    // (a) Read behind minCommitSeq awaits a concurrent commit and succeeds
+    const awaitedReadPromise = client.queries.queryNodes({
+      graphId,
+      consistency: { minCommitSeq: 1, timeoutMs: 2000 },
+    });
+    const concurrentCommit = await client.transactions.commitTransaction({
+      graphId,
+      provenance,
+      precondition: { mode: 'unconditional' },
+      operations: [
+        {
+          kind: 'create-node',
+          entityId: 'node-awaited-1',
+          properties: [{ key: 'title', valueJson: JSON.stringify('Awaited') }],
+        },
+      ],
+    });
+    expect(concurrentCommit.ok).toBe(true);
+    const awaitedRead = await awaitedReadPromise;
+    expect(awaitedRead.ok).toBe(true);
+    if (awaitedRead.ok) {
+      expect(awaitedRead.value.appliedCommitSeq).toBe(1);
+      expect(awaitedRead.value.nodes.some((n) => n.nodeId === 'node-awaited-1')).toBe(true);
+    }
+
+    // (b) Read behind minCommitSeq times out after bounded timeoutMs
+    const timedOutRead = await client.queries.queryNodes({
+      graphId,
+      consistency: { minCommitSeq: 99, timeoutMs: 20 },
+    });
+    expect(timedOutRead.ok).toBe(false);
+    if (!timedOutRead.ok) {
+      expect(timedOutRead.error.category).toBe('CONCURRENCY_CONFLICT');
+      expect(timedOutRead.error.message).toContain('Timed out waiting for commitSeq 99');
+    }
+
+    // (c) Read behind minCommitSeq cancelled via AbortSignal before timeout
+    const abortController = new AbortController();
+    const abortedReadPromise = client.queries.queryNodes(
+      {
+        graphId,
+        consistency: { minCommitSeq: 99, timeoutMs: 5000 },
+      },
+      { signal: abortController.signal },
+    );
+    abortController.abort();
+    const abortedRead = await abortedReadPromise;
+    expect(abortedRead.ok).toBe(false);
+    if (abortedRead.ok) return;
+    expect(abortedRead.error.category).toBe('CONCURRENCY_CONFLICT');
+    expect(abortedRead.error.message).toContain('Aborted waiting for commitSeq 99');
   });
 });

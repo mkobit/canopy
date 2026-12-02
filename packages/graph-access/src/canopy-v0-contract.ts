@@ -130,6 +130,7 @@ export interface CanopyV0ReadConsistency {
   readonly atCommitSeq?: CanopyV0CommitSeq | undefined;
   readonly atTimestamp?: string | undefined;
   readonly linearizable?: boolean | undefined;
+  readonly timeoutMs?: number | undefined;
 }
 
 export interface CanopyV0EntityCasPrecondition {

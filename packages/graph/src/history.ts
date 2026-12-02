@@ -3,7 +3,6 @@ import type { CommitSeq, EventId } from './identifiers';
 import type { Result } from './result';
 import type { Instant } from './temporal';
 import type { EventLogStore } from './event-log';
-import { projectGraph } from './projection';
 import { createMergeState, mergeEvents, resolveEventCommitSeqs } from './incremental-projection';
 import { createGraph } from './create-graph';
 import { asGraphId, ZERO_COMMIT_SEQ } from './factories';
@@ -59,6 +58,7 @@ export function incrementEventId(eventId: EventId): EventId {
 export interface GraphSnapshot {
   readonly graph: Graph;
   readonly commitSeq: CommitSeq;
+  readonly entitySeqs: ReadonlyMap<string, CommitSeq>;
 }
 
 /**
@@ -77,7 +77,11 @@ export async function getGraphSnapshotAt(
         throw initialGraphResult.error;
       }
       if (target.commitSeq === 0) {
-        return { graph: initialGraphResult.value, commitSeq: ZERO_COMMIT_SEQ };
+        return {
+          graph: initialGraphResult.value,
+          commitSeq: ZERO_COMMIT_SEQ,
+          entitySeqs: new Map(),
+        };
       }
 
       const eventsResult = await store.getEvents(graphId);
@@ -96,7 +100,11 @@ export async function getGraphSnapshotAt(
         .filter((entry) => entry.commitSeq <= target.commitSeq)
         .map((entry) => entry.event);
       const merged = mergeEvents(createMergeState(), initialGraphResult.value, filtered);
-      return { graph: merged.graph, commitSeq: target.commitSeq };
+      return {
+        graph: merged.graph,
+        commitSeq: target.commitSeq,
+        entitySeqs: merged.state.entitySeqs,
+      };
     }
 
     const beforeEventId =
@@ -122,15 +130,14 @@ export async function getGraphSnapshotAt(
     }
 
     const initialGraph = initialGraphResult.value;
-
-    const projectResult = projectGraph(events, initialGraph);
-
-    if (!projectResult.ok) {
-      throw projectResult.error;
-    }
-
     const resolved = resolveEventCommitSeqs(events, ZERO_COMMIT_SEQ);
-    return { graph: projectResult.value, commitSeq: resolved.headCommitSeq };
+    const merged = mergeEvents(createMergeState(), initialGraph, events);
+
+    return {
+      graph: merged.graph,
+      commitSeq: resolved.headCommitSeq,
+      entitySeqs: merged.state.entitySeqs,
+    };
   });
 }
 

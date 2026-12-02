@@ -152,9 +152,9 @@ Every committed event records:
 ### Read consistency modes (session `minCommitSeq`)
 
 Every write commit returns the resulting `commitSeq: uint64`.
-Read requests accept an optional `minCommitSeq: uint64`:
+Read requests accept an optional `minCommitSeq: uint64` and optional `timeoutMs: uint32`:
 
-1. **Read-your-writes + monotonic reads (Default)**: If `projection.appliedSeq >= minCommitSeq`, reads execute immediately from `ReadModelPort` indexes with zero wait; otherwise the read awaits catch-up to `minCommitSeq`.
+1. **Read-your-writes + monotonic reads (Default)**: If `projection.appliedSeq >= minCommitSeq`, reads execute immediately from `ReadModelPort` indexes with zero wait; otherwise the read awaits catch-up to `minCommitSeq` up to `timeoutMs` (default `5000 ms`), returning `CONCURRENCY_CONFLICT` on timeout. Pending waits also honor `AbortSignal` cancellation (including client disconnect), cleaning up timers and waiters immediately with `CONCURRENCY_CONFLICT` (`consistency-aborted`).
 2. **Point-in-time snapshot (`atCommitSeq` or `atTimestamp`)**: Reads an immutable historical state (`getGraphAt`) without blocking live writers.
 3. **Linearizable read**: Synchronizes with the write log's current `headCommitSeq` before executing.
 

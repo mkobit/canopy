@@ -308,6 +308,36 @@ describe('GraphSession consistency, provenance, and CAS', () => {
     if (lin.ok) expect(lin.value.commitSeq).toBe(asCommitSeq(2));
   });
 
+  test('readGraph cancels minCommitSeq wait with consistency-aborted on pre-aborted or in-flight AbortSignal', async () => {
+    const log = createMemoryLog();
+    const session = createGraphSession(log, graphId, deviceId);
+
+    const preAbortedController = new AbortController();
+    preAbortedController.abort();
+    const preAbortedRead = await session.readGraph({
+      minCommitSeq: asCommitSeq(1),
+      timeoutMs: 5000,
+      signal: preAbortedController.signal,
+    });
+    expect(preAbortedRead.ok).toBe(false);
+    if (!preAbortedRead.ok) {
+      expect(preAbortedRead.error.kind).toBe('consistency-aborted');
+    }
+
+    const inFlightController = new AbortController();
+    const pendingRead = session.readGraph({
+      minCommitSeq: asCommitSeq(1),
+      timeoutMs: 5000,
+      signal: inFlightController.signal,
+    });
+    inFlightController.abort();
+    const abortedRead = await pendingRead;
+    expect(abortedRead.ok).toBe(false);
+    if (!abortedRead.ok) {
+      expect(abortedRead.error.kind).toBe('consistency-aborted');
+    }
+  });
+
   test('mergeEvents resolves property LWW by hlcTimestamp regardless of arrival order', () => {
     const nodeId = asNodeId('0192b1a0-0000-7000-8000-000000000099');
     const hlcLow = asHlcTimestamp('1700000001000:000000:actor:a');

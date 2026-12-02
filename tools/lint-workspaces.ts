@@ -1,10 +1,12 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDirectory = path.resolve(__dirname, '..');
 const eslintBinary = path.join(rootDirectory, 'node_modules', '.bin', 'eslint');
+const DEFAULT_MAX_CONCURRENCY = 4;
 
 // typescript-eslint's `projectService` builds one type-aware TypeScript program per
 // package tsconfig.json it discovers (each workspace's tsconfig.json aliases
@@ -41,18 +43,20 @@ const findWorkspaceDirectories = (parentDirectoryName: string): readonly string[
     : [];
 };
 
-const workspaceGroups: readonly LintGroup[] = [
-  ...findWorkspaceDirectories('packages'),
-  ...findWorkspaceDirectories('apps'),
-].map((target) => ({ label: target, targets: [target] }));
+const buildGroups = (): readonly LintGroup[] => {
+  const workspaceGroups: readonly LintGroup[] = [
+    ...findWorkspaceDirectories('packages'),
+    ...findWorkspaceDirectories('apps'),
+  ].map((target) => ({ label: target, targets: [target] }));
 
-const groups: readonly LintGroup[] = [
-  ...workspaceGroups,
-  {
-    label: 'tools + scripts + eslint.config.mjs',
-    targets: ['tools', 'scripts', 'eslint.config.mjs'],
-  },
-];
+  return [
+    ...workspaceGroups,
+    {
+      label: 'tools + scripts + eslint.config.mjs',
+      targets: ['tools', 'scripts', 'eslint.config.mjs'],
+    },
+  ];
+};
 
 interface GroupResult {
   readonly group: LintGroup;
@@ -60,30 +64,102 @@ interface GroupResult {
   readonly durationMs: number;
 }
 
-const runGroup = (group: LintGroup): GroupResult => {
-  const startedAt = performance.now();
-  // eslint-disable-next-line no-console -- progress marker for CI logs
-  console.log(`\n▶ eslint ${group.targets.join(' ')}`);
-  const result = Bun.spawnSync([eslintBinary, ...group.targets, '--cache'], {
-    cwd: rootDirectory,
-    stdio: ['inherit', 'inherit', 'inherit'],
-  });
-  const durationMs = performance.now() - startedAt;
-  return { group, exitCode: result.exitCode ?? 1, durationMs };
+// Resolves the worker concurrency bounded to [1, max(1, groupCount)].
+export const resolveConcurrency = (
+  rawValue: string | undefined,
+  groupCount: number,
+  availableParallelism: number,
+): number => {
+  const upperBound = Math.max(1, groupCount);
+  const parsed = rawValue === undefined ? NaN : Number(rawValue.trim());
+  return Number.isSafeInteger(parsed) && parsed > 0
+    ? Math.min(parsed, upperBound)
+    : Math.min(DEFAULT_MAX_CONCURRENCY, Math.max(1, availableParallelism), upperBound);
 };
 
-const results: readonly GroupResult[] = groups.map(runGroup);
+// Runs an async worker over items with bounded concurrency, preserving input order.
+export const runWithConcurrency = async <T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<readonly R[]> => {
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  if (workerCount === 0) {
+    return [];
+  }
+  const iterator = items.entries();
+  const runWorker = async (
+    accumulated: readonly (readonly [number, R])[],
+  ): Promise<readonly (readonly [number, R])[]> => {
+    const next = iterator.next();
+    if (next.done) {
+      return accumulated;
+    }
+    const [index, item] = next.value;
+    const result = await worker(item);
+    return runWorker([...accumulated, [index, result]]);
+  };
+  const workerResults = await Promise.all(Array.from({ length: workerCount }, () => runWorker([])));
+  return workerResults
+    .flat()
+    .toSorted(([a], [b]) => a - b)
+    .map(([, result]) => result);
+};
 
-// eslint-disable-next-line no-console -- summary report
-console.log('\nLint summary:');
-// eslint-disable-next-line functional/no-loop-statements -- printing a summary line per group requires iteration
-for (const { group, exitCode, durationMs } of results) {
-  const status = exitCode === 0 ? 'ok' : 'FAILED';
-  // eslint-disable-next-line no-console -- summary report
-  console.log(`  ${status.padEnd(6)} ${group.label} (${(durationMs / 1000).toFixed(1)}s)`);
-}
+const runGroup = async (group: LintGroup): Promise<GroupResult> => {
+  const startedAt = performance.now();
+  const proc = Bun.spawn([eslintBinary, ...group.targets, '--cache'], {
+    cwd: rootDirectory,
+    stdout: 'pipe',
+    stderr: 'pipe',
+    env:
+      process.stdout.isTTY && process.env.FORCE_COLOR === undefined
+        ? { ...process.env, FORCE_COLOR: '1' }
+        : process.env,
+  });
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  const durationMs = performance.now() - startedAt;
 
-const failed = results.filter((result) => result.exitCode !== 0);
-if (failed.length > 0) {
-  process.exit(1);
+  process.stdout.write(`\n▶ eslint ${group.targets.join(' ')}\n`);
+  if (stdout.length > 0) {
+    process.stdout.write(stdout.endsWith('\n') ? stdout : `${stdout}\n`);
+  }
+  if (stderr.length > 0) {
+    process.stderr.write(stderr.endsWith('\n') ? stderr : `${stderr}\n`);
+  }
+  return { group, exitCode, durationMs };
+};
+
+const main = async (): Promise<number> => {
+  const startedAt = performance.now();
+  const groups = buildGroups();
+  const concurrency = resolveConcurrency(
+    process.env.CANOPY_LINT_CONCURRENCY,
+    groups.length,
+    os.availableParallelism(),
+  );
+  const results = await runWithConcurrency(groups, concurrency, runGroup);
+  const totalDurationMs = performance.now() - startedAt;
+
+  const summaryLines = results.map(({ group, exitCode, durationMs }) => {
+    const status = exitCode === 0 ? 'ok' : 'FAILED';
+    return `  ${status.padEnd(6)} ${group.label} (${(durationMs / 1000).toFixed(1)}s)`;
+  });
+  process.stdout.write(
+    `\nLint summary (concurrency=${concurrency}, total=${(totalDurationMs / 1000).toFixed(1)}s):\n${summaryLines.join('\n')}\n`,
+  );
+
+  const failed = results.filter((result) => result.exitCode !== 0);
+  return failed.length > 0 ? 1 : 0;
+};
+
+if (import.meta.main) {
+  const exitCode = await main();
+  if (exitCode !== 0) {
+    process.exit(exitCode);
+  }
 }

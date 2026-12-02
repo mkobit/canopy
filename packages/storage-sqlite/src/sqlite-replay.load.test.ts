@@ -158,6 +158,8 @@ describe('SQLiteEventLog Replay Load Test (50k events)', () => {
     expect(loadResult.ok).toBe(true);
     const projectedGraph = session.graph();
     expect(projectedGraph.nodes.size).toBeGreaterThanOrEqual(5000);
-    expect(durationFold).toBeLessThan(10_000);
+    // Ratcheted from 10_000 ms after transient-fold optimization in mergeEvents
+    // (measured local baseline: ~201-350 ms for 10k events; ~3.4x headroom for CI variance).
+    expect(durationFold).toBeLessThan(1200);
   }, 30_000);
 });

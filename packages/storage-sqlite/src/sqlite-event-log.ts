@@ -93,31 +93,94 @@ const insertBatch = (
     return undefined;
   });
 
-const executeAppendEvents = async (
+const INSERT_EVENT_SQL = `
+  INSERT OR IGNORE INTO events (graph_id, event_id, timestamp, type, payload)
+  VALUES (?, ?, ?, ?, ?)
+`;
+
+const rollbackSafely = (databaseInstance: Database): void => {
+  fromThrowable(() => {
+    databaseInstance.run('ROLLBACK');
+  });
+};
+
+const applyEventsInTransaction = (
   databaseInstance: Database,
-  persist: () => Promise<void>,
   graphId: string,
   events: readonly GraphEvent[],
-): Promise<Result<void, Error>> => {
-  const result = await fromAsyncThrowable(async () => {
+): Result<void, Error> => {
+  const beginResult = fromThrowable(() => {
     databaseInstance.run('BEGIN TRANSACTION');
-    const statement = databaseInstance.prepare(`
-      INSERT OR IGNORE INTO events (graph_id, event_id, timestamp, type, payload)
-      VALUES (?, ?, ?, ?, ?)
-    `);
+  });
+  if (!beginResult.ok) {
+    return beginResult;
+  }
 
-    insertBatch(statement, graphId, events);
-    statement.free();
+  const prepareResult = fromThrowable(() => databaseInstance.prepare(INSERT_EVENT_SQL));
+  if (!prepareResult.ok) {
+    rollbackSafely(databaseInstance);
+    return prepareResult;
+  }
 
+  const statement = prepareResult.value;
+  const batchResult = fromThrowable(() => insertBatch(statement, graphId, events));
+  fromThrowable(() => statement.free());
+  if (!batchResult.ok) {
+    rollbackSafely(databaseInstance);
+    return batchResult;
+  }
+
+  const commitResult = fromThrowable(() => {
     databaseInstance.run('COMMIT');
-    await persist();
+  });
+  if (!commitResult.ok) {
+    rollbackSafely(databaseInstance);
+    return commitResult;
+  }
+
+  return ok(undefined);
+};
+
+interface StagedAppendResult {
+  readonly nextDatabase: Database;
+  readonly nextData: Uint8Array;
+}
+
+const executeStagedAppendEvents = async (
+  stagingDatabase: Database,
+  persistence: SQLitePersistence,
+  graphId: string,
+  events: readonly GraphEvent[],
+): Promise<Result<StagedAppendResult, Error>> => {
+  const txResult = applyEventsInTransaction(stagingDatabase, graphId, events);
+  if (!txResult.ok) {
+    fromThrowable(() => {
+      stagingDatabase.close();
+    });
+    return txResult;
+  }
+
+  const exportResult = fromThrowable(() => stagingDatabase.export());
+  if (!exportResult.ok) {
+    fromThrowable(() => {
+      stagingDatabase.close();
+    });
+    return exportResult;
+  }
+  const nextData = exportResult.value;
+
+  const writeResult = await fromAsyncThrowable(async () => {
+    await persistence.write(nextData);
     return;
   });
-
-  if (!result.ok) {
-    databaseInstance.run('ROLLBACK');
+  if (!writeResult.ok) {
+    fromThrowable(() => {
+      stagingDatabase.close();
+    });
+    return writeResult;
   }
-  return result;
+
+  return ok({ nextDatabase: stagingDatabase, nextData });
 };
 
 const executeGetEvents = (
@@ -157,51 +220,84 @@ const executeGetEvents = (
 export const createSQLiteEventLog = (persistence?: SQLitePersistence): SQLiteEventLog => {
   let database = null as Database | null;
   let SQL = null as SqlJsStatic | null;
+  let lastPersistedData = null as Uint8Array | null;
+  let writeQueue: Promise<void> = Promise.resolve();
 
-  const persist = async (): Promise<void> => {
-    if (!persistence || !database) {
-      return;
-    }
-    const data = database.export();
-    await persistence.write(data);
+  const enqueueWrite = <T>(operation: () => Promise<T>): Promise<T> => {
+    const next = writeQueue.then(operation);
+    writeQueue = next.then(() => undefined).catch(() => undefined);
+    return next;
   };
 
   return {
-    init: async (): Promise<Result<void, Error>> => {
-      if (database) return ok(undefined);
+    init: async (): Promise<Result<void, Error>> =>
+      enqueueWrite(async () => {
+        if (database) return ok(undefined);
 
-      return fromAsyncThrowable(async () => {
-        SQL = await initSqlJs();
-        const data = persistence ? await persistence.read() : null;
+        return fromAsyncThrowable(async () => {
+          SQL = await initSqlJs();
+          const data = persistence ? await persistence.read() : null;
 
-        if (data) {
-          database = new SQL.Database(data);
-        } else {
-          database = new SQL.Database();
-          initSchema(database);
-        }
-        return;
-      });
-    },
+          if (data) {
+            database = new SQL.Database(data);
+            lastPersistedData = data;
+          } else {
+            database = new SQL.Database();
+            initSchema(database);
+            lastPersistedData = persistence ? database.export() : null;
+          }
+          return;
+        });
+      }),
 
-    close: async (): Promise<Result<void, Error>> => {
-      return fromAsyncThrowable(async () => {
-        if (database) {
-          database.close();
-          database = null;
-        }
-        return;
-      });
-    },
+    close: async (): Promise<Result<void, Error>> =>
+      enqueueWrite(async () =>
+        fromAsyncThrowable(async () => {
+          if (database) {
+            database.close();
+            database = null;
+          }
+          lastPersistedData = null;
+          return;
+        }),
+      ),
 
     appendEvents: async (
       graphId: string,
       events: readonly GraphEvent[],
-    ): Promise<Result<void, Error>> => {
-      return database
-        ? executeAppendEvents(database, persist, graphId, events)
-        : err(new Error('Database not initialized'));
-    },
+    ): Promise<Result<void, Error>> =>
+      enqueueWrite(async () => {
+        if (!database || !SQL) {
+          return err(new Error('Database not initialized'));
+        }
+        if (!persistence) {
+          return applyEventsInTransaction(database, graphId, events);
+        }
+
+        const sqlStatic = SQL;
+        const baseData = lastPersistedData ?? database.export();
+        const stagingResult = fromThrowable(() => new sqlStatic.Database(baseData));
+        if (!stagingResult.ok) {
+          return stagingResult;
+        }
+        const stagedResult = await executeStagedAppendEvents(
+          stagingResult.value,
+          persistence,
+          graphId,
+          events,
+        );
+        if (!stagedResult.ok) {
+          return stagedResult;
+        }
+
+        const previousDatabase = database;
+        database = stagedResult.value.nextDatabase;
+        lastPersistedData = stagedResult.value.nextData;
+        fromThrowable(() => {
+          previousDatabase.close();
+        });
+        return ok(undefined);
+      }),
 
     getEvents: async (
       graphId: string,
