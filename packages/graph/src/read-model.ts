@@ -1,4 +1,5 @@
 import type { NodeId, ShapeId } from './identifiers';
+import type { Node } from './node';
 import type { PropertyValue } from './properties';
 import type { QueryResult } from './graph';
 import type { Result } from './result';
@@ -45,6 +46,12 @@ export interface ReadModelPort<TPipeline = never> {
     value: PropertyValue,
     shape?: ShapeId | undefined,
   ) => Iterable<NodeId>;
+  /**
+  Resolves the highest-priority `ViewDefinition` node linked from `target` via a
+  `SYSTEM_EDGE_SHAPES.RENDER_SELECTOR` edge for `context` (falling back to `'default'`), or
+  `undefined` if none exists.
+  */
+  readonly resolveRenderSelector: (target: NodeId | ShapeId, context?: string) => Node | undefined;
   /**
   Optional whole-pipeline push-down hook. A backend that can execute an entire query pipeline
   natively implements this to bypass step-by-step interpretation; returns

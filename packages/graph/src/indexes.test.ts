@@ -940,4 +940,159 @@ describe('index maintenance cost regression (delta, not graph size)', () => {
 
     expect(getGraphIndexes(withOverride).viewOverrides.get(nodeId)?.id).toBe(viewId);
   });
+
+  it('indexes RenderSelector edges by (source, context) with priority, isDefault, created, and id tie-breaking', () => {
+    let graph = unwrap(createGraph(asGraphId('render-selector-test'), 'RenderSelector Test'));
+    const deviceId = asDeviceId('00000000-0000-0000-0000-000000000009');
+    const targetNodeId = asNodeId('user:node:target');
+    const viewLowId = asNodeId('user:view:low');
+    const viewDefaultId = asNodeId('user:view:default-flag');
+    const viewHighId = asNodeId('user:view:high');
+    const viewMobileId = asNodeId('user:view:mobile');
+    const nonViewId = asNodeId('user:node:not-a-view');
+
+    const createViewNode = (id: ReturnType<typeof asNodeId>): Node => ({
+      id,
+      shape: SYSTEM_IDS.VIEW_DEFINITION,
+      properties: new Map([
+        ['name', id],
+        ['layout', 'list'],
+      ]),
+      metadata: { created: createInstant(), modified: createInstant(), modifiedBy: deviceId },
+    });
+
+    for (const node of [
+      {
+        id: targetNodeId,
+        properties: new Map<string, PropertyValue>(),
+        metadata: { created: createInstant(), modified: createInstant(), modifiedBy: deviceId },
+      },
+      {
+        id: nonViewId,
+        properties: new Map<string, PropertyValue>(),
+        metadata: { created: createInstant(), modified: createInstant(), modifiedBy: deviceId },
+      },
+      createViewNode(viewLowId),
+      createViewNode(viewDefaultId),
+      createViewNode(viewHighId),
+      createViewNode(viewMobileId),
+    ]) {
+      graph = unwrap(addNode(graph, node, { deviceId })).graph;
+    }
+
+    const addSelectorEdge = (
+      id: string,
+      target: ReturnType<typeof asNodeId>,
+      properties: readonly (readonly [string, PropertyValue])[],
+    ): void => {
+      const created = '2026-01-01T00:00:00Z';
+      graph = unwrap(
+        addEdge(
+          graph,
+          {
+            id: asEdgeId(id),
+            shape: SYSTEM_EDGE_SHAPES.RENDER_SELECTOR,
+            source: targetNodeId,
+            target,
+            properties: new Map(properties),
+            metadata: {
+              created: asInstant(created),
+              modified: asInstant(created),
+              modifiedBy: deviceId,
+            },
+          },
+          { deviceId },
+        ),
+      ).graph;
+    };
+
+    // Non-view target should be ignored even with higher priority
+    addSelectorEdge('sel:non-view', nonViewId, [['priority', 999]]);
+    // Lower priority
+    addSelectorEdge('sel:low', viewLowId, [['priority', 5]]);
+    // Same priority (5) but isDefault: true should beat viewLowId
+    addSelectorEdge('sel:default-flag', viewDefaultId, [
+      ['priority', 5],
+      ['isDefault', true],
+    ]);
+    // Higher priority (10) wins for default context
+    addSelectorEdge('sel:high', viewHighId, [['priority', 10]]);
+    // Specific context 'mobile'
+    addSelectorEdge('sel:mobile', viewMobileId, [
+      ['context', 'mobile'],
+      ['priority', 1],
+    ]);
+
+    const readModel = createIndexedReadModel(graph);
+    expect(readModel.resolveRenderSelector(targetNodeId)?.id).toBe(viewHighId);
+    expect(readModel.resolveRenderSelector(targetNodeId, 'default')?.id).toBe(viewHighId);
+    expect(readModel.resolveRenderSelector(targetNodeId, 'mobile')?.id).toBe(viewMobileId);
+    // Unmatched context falls back to 'default'
+    expect(readModel.resolveRenderSelector(targetNodeId, 'desktop')?.id).toBe(viewHighId);
+    expect(readModel.resolveRenderSelector(asNodeId('user:node:unknown'))).toBeUndefined();
+  });
+
+  it('rebuilds renderSelectors on RenderSelector edge and ViewDefinition node events', () => {
+    const deviceId = asDeviceId('00000000-0000-0000-0000-000000000010');
+    let graph = unwrap(createGraph(asGraphId('render-selector-inc'), 'Incremental RenderSelector'));
+    const targetId = asNodeId('user:node:1');
+    const viewId = asNodeId('user:view:1');
+    const selectorEdgeId = asEdgeId('user:edge:sel-1');
+
+    graph = unwrap(
+      applyEvent(graph, {
+        eventId: createEventId(),
+        type: 'NodeCreated',
+        id: targetId,
+        properties: new Map(),
+        timestamp: createInstant(),
+        deviceId,
+      }),
+    );
+    getGraphIndexes(graph);
+
+    graph = unwrap(
+      applyEvent(graph, {
+        eventId: createEventId(),
+        type: 'NodeCreated',
+        id: viewId,
+        shapeId: SYSTEM_IDS.VIEW_DEFINITION,
+        properties: new Map([
+          ['name', 'V1'],
+          ['layout', 'list'],
+        ]),
+        timestamp: createInstant(),
+        deviceId,
+      }),
+    );
+    expect(unwrap(verifyIndexes(graph))).toBeUndefined();
+
+    graph = unwrap(
+      applyEvent(graph, {
+        eventId: createEventId(),
+        type: 'EdgeCreated',
+        id: selectorEdgeId,
+        shapeId: SYSTEM_EDGE_SHAPES.RENDER_SELECTOR,
+        source: targetId,
+        target: viewId,
+        properties: new Map([['priority', 1]]),
+        timestamp: createInstant(),
+        deviceId,
+      }),
+    );
+    expect(createIndexedReadModel(graph).resolveRenderSelector(targetId)?.id).toBe(viewId);
+    expect(unwrap(verifyIndexes(graph))).toBeUndefined();
+
+    graph = unwrap(
+      applyEvent(graph, {
+        eventId: createEventId(),
+        type: 'EdgeDeleted',
+        id: selectorEdgeId,
+        timestamp: createInstant(),
+        deviceId,
+      }),
+    );
+    expect(createIndexedReadModel(graph).resolveRenderSelector(targetId)).toBeUndefined();
+    expect(unwrap(verifyIndexes(graph))).toBeUndefined();
+  });
 });

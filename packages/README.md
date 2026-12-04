@@ -9,8 +9,8 @@ This directory groups the Canopy domain kernel, query engine, settings cascade, 
 - Graph: [graph](./graph/README.md) — `@canopy/graph` leaf domain kernel (branded IDs, Zod schemas, bootstrap, projection, indexes, sessions, validation, ops).
 - Graph Access: [graph-access](./graph-access/README.md) — `@canopy/graph-access` bounded query, traversal, mutation, and event-stream handlers.
 - Plugin Host: [plugin-host](./plugin-host/README.md) — `@canopy/plugin-host` WIT specification, capability/tier validation, host bindings, and sandboxed/terminable WASM execution.
-- Queries: [queries](./queries/README.md) — `@canopy/queries` functional query pipeline DSL, dual indexed/scan-only engines, Cypher adapter, and stored query/view execution.
-- Settings: [settings](./settings/README.md) — `@canopy/settings` 5-level scoped settings cascade, `USER_SETTING` authoring, and 3-step `ViewDefinition` resolution.
+- Queries: [queries](./queries/README.md) — `@canopy/queries` functional query pipeline DSL, dual indexed/scan-only engines, and stored query/view execution.
+- Settings: [settings](./settings/README.md) — `@canopy/settings` 5-level scoped settings cascade, `USER_SETTING` authoring, and 5-step `ViewDefinition` resolution.
 - Storage: [storage](./storage/README.md) — `@canopy/storage` `EventLogStore` port re-exports and in-memory event store.
 - Storage File: [storage-file](./storage-file/README.md) — `@canopy/storage-file` segmented JSONL file `EventLogStore` with atomic writes and reconciliation.
 - Storage HTTP: [storage-http](./storage-http/README.md) — `@canopy/storage-http` HTTP `fetch` client `EventLogStore` adapter.

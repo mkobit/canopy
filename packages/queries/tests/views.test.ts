@@ -4,6 +4,7 @@ import {
   saveViewDefinition,
   getViewDefinition,
   resolveView,
+  executeView,
   listViewDefinitions,
 } from '../src/views';
 import { saveQueryDefinition } from '../src/stored';
@@ -129,8 +130,39 @@ describe('View Definitions', () => {
     expect(view.queryRef).toBeUndefined();
     expect(view.layout).toBe('document');
 
-    // Resolving it should fail
-    const resolved = resolveView(graph, viewId);
-    expect(resolved.ok).toBe(false);
+    // Resolving and executing a view without queryRef should succeed
+    const resolved = unwrap(resolveView(graph, viewId));
+    expect(resolved.definition.name).toBe('My Custom View');
+    expect(resolved.query).toBeUndefined();
+
+    const executed = unwrap(executeView(graph, viewId));
+    expect(executed.definition.name).toBe('My Custom View');
+    expect(executed.nodes).toEqual([]);
+  });
+
+  it('should persist and resolve bindingKind, rendererPluginRef, and isHermetic', () => {
+    let graph = unwrap(createGraph(createGraphId(), 'Test Graph'));
+    const deviceId = asDeviceId('00000000-0000-0000-0000-000000000000');
+
+    const { graph: g1, nodeId: viewId } = unwrap(
+      saveViewDefinition(
+        graph,
+        {
+          name: 'Standalone Plugin View',
+          layout: 'layout-stack',
+          bindingKind: 'standalone',
+          rendererPluginRef: 'plugin:markdown',
+          isHermetic: false,
+        },
+        { deviceId },
+      ),
+    );
+    graph = g1;
+
+    const resolved = unwrap(resolveView(graph, viewId));
+    expect(resolved.definition.bindingKind).toBe('standalone');
+    expect(resolved.definition.rendererPluginRef).toBe('plugin:markdown');
+    expect(resolved.definition.isHermetic).toBe(false);
+    expect(resolved.query).toBeUndefined();
   });
 });

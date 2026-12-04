@@ -28,6 +28,7 @@ export interface GraphIndexes {
   readonly userSettings: ReadonlyMap<string, PropertyValue>; // schemaNodeId\0scopeType\0scopeTarget -> parsed value (deeply frozen)
   readonly viewOverrides: ReadonlyMap<NodeId, Node>; // nodeId -> ViewDefinition node
   readonly defaultViews: ReadonlyMap<ShapeId, Node>; // shapeId -> ViewDefinition node
+  readonly renderSelectors: ReadonlyMap<string, Node>; // target\0context -> winning ViewDefinition node
   readonly typeIndex: ReadonlyMap<ShapeId, ReadonlySet<NodeId>>; // shapeId -> node IDs of that shape (open nodes omitted)
   // nodeId -> (edgeShape | null) -> (neighbour node ID -> number of edges of that shape/direction contributing
   // that neighbour). Counted, not a plain Set: parallel edges (including self-loops) between the
@@ -292,6 +293,28 @@ function deepFreeze<T>(object: T): T {
 }
 
 /**
+Orders `RENDER_SELECTOR` edges deterministically so the winning selector sorts first:
+1. `priority` descending (default `0`)
+2. `isDefault === true` first
+3. `metadata.created` descending
+4. `edge.id` descending
+*/
+function compareRenderSelectorEdges(a: Edge, b: Edge): number {
+  const rawPriorityA = a.properties.get('priority');
+  const rawPriorityB = b.properties.get('priority');
+  const priorityA = typeof rawPriorityA === 'number' ? rawPriorityA : 0;
+  const priorityB = typeof rawPriorityB === 'number' ? rawPriorityB : 0;
+  if (priorityA !== priorityB) return priorityB - priorityA;
+
+  const defaultA = a.properties.get('isDefault') === true;
+  const defaultB = b.properties.get('isDefault') === true;
+  if (defaultA !== defaultB) return defaultA ? -1 : 1;
+
+  if (a.metadata.created > b.metadata.created) return -1;
+  return a.metadata.created < b.metadata.created ? 1 : b.id.localeCompare(a.id);
+}
+
+/**
 Builds the graph indexes from scratch using a single scan of the graph nodes and edges.
 */
 // eslint-disable-next-line max-lines-per-function
@@ -344,14 +367,29 @@ export function buildGraphIndexes(graph: Graph): GraphIndexes {
   const overrideEdges: Edge[] = [];
   // eslint-disable-next-line functional/prefer-immutable-types
   const defaultEdges: Edge[] = [];
+  const bestRenderSelectorEdges = new Map<string, Edge>();
   const adjacencyOut = new Map<NodeId, Map<ShapeId | null, Map<NodeId, number>>>();
   const adjacencyIn = new Map<NodeId, Map<ShapeId | null, Map<NodeId, number>>>();
 
   for (const edge of graph.edges.values()) {
     if (edge.shape === SYSTEM_EDGE_SHAPES.VIEW_OVERRIDE) {
       overrideEdges.push(edge);
-    } else if (edge.shape === SYSTEM_EDGE_SHAPES.DEFAULT_VIEW) {
+    }
+    if (edge.shape === SYSTEM_EDGE_SHAPES.DEFAULT_VIEW) {
       defaultEdges.push(edge);
+    }
+    if (edge.shape === SYSTEM_EDGE_SHAPES.RENDER_SELECTOR) {
+      const targetNode = graph.nodes.get(edge.target);
+      if (targetNode?.shape === SYSTEM_IDS.VIEW_DEFINITION) {
+        const rawContext = edge.properties.get('context');
+        const context =
+          typeof rawContext === 'string' && rawContext.length > 0 ? rawContext : 'default';
+        const key = `${edge.source}\0${context}`;
+        const current = bestRenderSelectorEdges.get(key);
+        if (!current || compareRenderSelectorEdges(edge, current) < 0) {
+          bestRenderSelectorEdges.set(key, edge);
+        }
+      }
     }
 
     const edgeShape = edge.shape ?? null;
@@ -399,11 +437,20 @@ export function buildGraphIndexes(graph: Graph): GraphIndexes {
     if (targetNode) defaultViews.set(source, targetNode);
   }
 
+  const renderSelectors = new Map<string, Node>();
+  for (const [key, edge] of bestRenderSelectorEdges) {
+    const targetNode = graph.nodes.get(edge.target);
+    if (targetNode) {
+      renderSelectors.set(key, targetNode);
+    }
+  }
+
   return {
     settingsSchemas,
     userSettings,
     viewOverrides,
     defaultViews,
+    renderSelectors,
     typeIndex,
     adjacencyOut,
     adjacencyIn,
@@ -439,43 +486,54 @@ export function getGraphIndexes(graph: Graph): GraphIndexes {
   return indexes;
 }
 
+const CONFIG_EDGE_SHAPES: ReadonlySet<ShapeId> = new Set([
+  SYSTEM_EDGE_SHAPES.VIEW_OVERRIDE,
+  SYSTEM_EDGE_SHAPES.DEFAULT_VIEW,
+  SYSTEM_EDGE_SHAPES.RENDER_SELECTOR,
+]);
+
+function isConfigEdgeShape(shape: ShapeId | undefined): boolean {
+  return shape !== undefined && CONFIG_EDGE_SHAPES.has(shape);
+}
+
+const CONFIG_NODE_SHAPES: ReadonlySet<ShapeId> = new Set([
+  SYSTEM_IDS.SETTINGS_SCHEMA,
+  SYSTEM_IDS.USER_SETTING,
+  SYSTEM_IDS.VIEW_DEFINITION,
+]);
+
+function isConfigNodeShape(shape: ShapeId | undefined): boolean {
+  return shape !== undefined && CONFIG_NODE_SHAPES.has(shape);
+}
+
 /**
-Checks if an event modifies settings schema, user settings, or view overrides.
+Checks if an event modifies settings schema, user settings, view definitions, or view/render selector edges.
 */
-function isConfigEvent(event: GraphEvent, graph: Graph): boolean {
-  if (
-    event.type === 'EdgeCreated' &&
-    (event.shapeId === SYSTEM_EDGE_SHAPES.VIEW_OVERRIDE ||
-      event.shapeId === SYSTEM_EDGE_SHAPES.DEFAULT_VIEW)
-  ) {
-    return true;
-  }
-  if (event.type === 'EdgeDeleted' || event.type === 'EdgePropertiesUpdated') {
-    const edge = graph.edges.get(event.id);
-    if (
-      edge &&
-      (edge.shape === SYSTEM_EDGE_SHAPES.VIEW_OVERRIDE ||
-        edge.shape === SYSTEM_EDGE_SHAPES.DEFAULT_VIEW)
-    ) {
-      return true;
+function isConfigEvent(event: GraphEvent, previousGraph: Graph, nextGraph: Graph): boolean {
+  switch (event.type) {
+    case 'EdgeCreated': {
+      return isConfigEdgeShape(event.shapeId);
+    }
+    case 'EdgeDeleted': {
+      return isConfigEdgeShape(previousGraph.edges.get(event.id)?.shape);
+    }
+    case 'EdgePropertiesUpdated': {
+      return isConfigEdgeShape(nextGraph.edges.get(event.id)?.shape);
+    }
+    case 'NodeCreated': {
+      return isConfigNodeShape(event.shapeId);
+    }
+    case 'NodeDeleted': {
+      return isConfigNodeShape(previousGraph.nodes.get(event.id)?.shape);
+    }
+    case 'NodePropertiesUpdated': {
+      return isConfigNodeShape(nextGraph.nodes.get(event.id)?.shape);
+    }
+    case 'WorkflowStarted':
+    case 'WorkflowCompleted': {
+      return false;
     }
   }
-  if (
-    event.type === 'NodeCreated' &&
-    (event.shapeId === SYSTEM_IDS.SETTINGS_SCHEMA || event.shapeId === SYSTEM_IDS.USER_SETTING)
-  ) {
-    return true;
-  }
-  if (event.type === 'NodePropertiesUpdated' || event.type === 'NodeDeleted') {
-    const node = graph.nodes.get(event.id);
-    if (
-      node &&
-      (node.shape === SYSTEM_IDS.SETTINGS_SCHEMA || node.shape === SYSTEM_IDS.USER_SETTING)
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 /**
@@ -680,7 +738,7 @@ export function incrementalUpdateIndexes(
   previousGraph: Graph,
   nextGraph: Graph,
 ): GraphIndexes {
-  if (isConfigEvent(event, nextGraph)) {
+  if (isConfigEvent(event, previousGraph, nextGraph)) {
     return buildGraphIndexes(nextGraph);
   }
   return previousGraph === nextGraph
@@ -737,6 +795,14 @@ export function createIndexedReadModel(graph: Graph): ReadModelPort {
       // eslint-disable-next-line unicorn/prefer-set-methods -- Set#intersection is ES2025, see above
       return new Set([...matches].filter((id) => typed.has(id)));
     },
+    resolveRenderSelector: (target, context = 'default') => {
+      const indexes = getGraphIndexes(graph);
+      const exact = indexes.renderSelectors.get(`${target}\0${context}`);
+      const candidate =
+        exact ??
+        (context === 'default' ? undefined : indexes.renderSelectors.get(`${target}\0default`));
+      return candidate?.shape === SYSTEM_IDS.VIEW_DEFINITION ? candidate : undefined;
+    },
   };
 }
 
@@ -771,6 +837,7 @@ function canonicalizeReadModelIndexes(indexes: GraphIndexes): string {
         ['adjacencyOut', indexes.adjacencyOut],
         ['adjacencyIn', indexes.adjacencyIn],
         ['propertyEquality', indexes.propertyEquality],
+        ['renderSelectors', indexes.renderSelectors],
       ]),
     ),
   );
