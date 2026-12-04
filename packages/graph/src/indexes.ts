@@ -486,20 +486,24 @@ export function getGraphIndexes(graph: Graph): GraphIndexes {
   return indexes;
 }
 
+const CONFIG_EDGE_SHAPES: ReadonlySet<ShapeId> = new Set([
+  SYSTEM_EDGE_SHAPES.VIEW_OVERRIDE,
+  SYSTEM_EDGE_SHAPES.DEFAULT_VIEW,
+  SYSTEM_EDGE_SHAPES.RENDER_SELECTOR,
+]);
+
 function isConfigEdgeShape(shape: ShapeId | undefined): boolean {
-  return (
-    shape === SYSTEM_EDGE_SHAPES.VIEW_OVERRIDE ||
-    shape === SYSTEM_EDGE_SHAPES.DEFAULT_VIEW ||
-    shape === SYSTEM_EDGE_SHAPES.RENDER_SELECTOR
-  );
+  return shape !== undefined && CONFIG_EDGE_SHAPES.has(shape);
 }
 
+const CONFIG_NODE_SHAPES: ReadonlySet<ShapeId> = new Set([
+  SYSTEM_IDS.SETTINGS_SCHEMA,
+  SYSTEM_IDS.USER_SETTING,
+  SYSTEM_IDS.VIEW_DEFINITION,
+]);
+
 function isConfigNodeShape(shape: ShapeId | undefined): boolean {
-  return (
-    shape === SYSTEM_IDS.SETTINGS_SCHEMA ||
-    shape === SYSTEM_IDS.USER_SETTING ||
-    shape === SYSTEM_IDS.VIEW_DEFINITION
-  );
+  return shape !== undefined && CONFIG_NODE_SHAPES.has(shape);
 }
 
 /**
