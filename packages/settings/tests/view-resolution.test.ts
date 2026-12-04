@@ -374,4 +374,176 @@ describe('View resolution engine', () => {
     expect(result.ok).toBe(true);
     expect(unwrap(result).id).toBe(viewNode.id);
   });
+
+  it('prefers node RenderSelector over VIEW_OVERRIDE, and shape RenderSelector over DEFAULT_VIEW', () => {
+    let graph = unwrap(createGraph(asGraphId('test-graph-selectors'), 'Test Graph'));
+    const nodeId = asNodeId('user:node:sel-1');
+    const typeId = asShapeId('user:nodetype:sel-type');
+    const namespace = asNamespace('user');
+
+    const makeView = (id: string, name: string): Node => ({
+      id: asNodeId(id),
+      shape: SYSTEM_IDS.VIEW_DEFINITION,
+      properties: new Map([
+        ['name', name],
+        ['layout', 'list'],
+      ]),
+      metadata: {
+        created: createInstant(),
+        modified: createInstant(),
+        modifiedBy: SYSTEM_DEVICE_ID,
+      },
+    });
+
+    const nodeSelectorView = makeView('user:view:node-sel', 'Node Selector');
+    const nodeMobileView = makeView('user:view:node-mobile', 'Node Mobile');
+    const overrideView = makeView('user:view:override', 'Override');
+    const shapeSelectorView = makeView('user:view:shape-sel', 'Shape Selector');
+    const defaultView = makeView('user:view:default', 'Default');
+
+    for (const v of [
+      nodeSelectorView,
+      nodeMobileView,
+      overrideView,
+      shapeSelectorView,
+      defaultView,
+      {
+        id: asNodeId(typeId),
+        shape: SYSTEM_IDS.SHAPE,
+        properties: new Map([['name', 'SelType']]),
+        metadata: {
+          created: createInstant(),
+          modified: createInstant(),
+          modifiedBy: SYSTEM_DEVICE_ID,
+        },
+      },
+      {
+        id: nodeId,
+        shape: typeId,
+        properties: new Map(),
+        metadata: {
+          created: createInstant(),
+          modified: createInstant(),
+          modifiedBy: SYSTEM_DEVICE_ID,
+        },
+      },
+    ]) {
+      graph = unwrap(addNode(graph, v, { deviceId: SYSTEM_DEVICE_ID })).graph;
+    }
+
+    // Add DEFAULT_VIEW and shape-level RENDER_SELECTOR
+    graph = unwrap(
+      addEdge(
+        graph,
+        {
+          id: asEdgeId('edge:default-view'),
+          shape: SYSTEM_EDGE_SHAPES.DEFAULT_VIEW,
+          source: asNodeId(typeId),
+          target: defaultView.id,
+          properties: new Map(),
+          metadata: {
+            created: createInstant(),
+            modified: createInstant(),
+            modifiedBy: SYSTEM_DEVICE_ID,
+          },
+        },
+        { deviceId: SYSTEM_DEVICE_ID },
+      ),
+    ).graph;
+
+    graph = unwrap(
+      addEdge(
+        graph,
+        {
+          id: asEdgeId('edge:shape-selector'),
+          shape: SYSTEM_EDGE_SHAPES.RENDER_SELECTOR,
+          source: asNodeId(typeId),
+          target: shapeSelectorView.id,
+          properties: new Map([['priority', 5]]),
+          metadata: {
+            created: createInstant(),
+            modified: createInstant(),
+            modifiedBy: SYSTEM_DEVICE_ID,
+          },
+        },
+        { deviceId: SYSTEM_DEVICE_ID },
+      ),
+    ).graph;
+
+    // Shape-level RenderSelector beats DEFAULT_VIEW
+    expect(unwrap(resolveViewDefinition(graph, nodeId, typeId, namespace)).id).toBe(
+      shapeSelectorView.id,
+    );
+
+    // VIEW_OVERRIDE beats shape-level RenderSelector
+    graph = unwrap(
+      addEdge(
+        graph,
+        {
+          id: asEdgeId('edge:view-override'),
+          shape: SYSTEM_EDGE_SHAPES.VIEW_OVERRIDE,
+          source: nodeId,
+          target: overrideView.id,
+          properties: new Map(),
+          metadata: {
+            created: createInstant(),
+            modified: createInstant(),
+            modifiedBy: SYSTEM_DEVICE_ID,
+          },
+        },
+        { deviceId: SYSTEM_DEVICE_ID },
+      ),
+    ).graph;
+    expect(unwrap(resolveViewDefinition(graph, nodeId, typeId, namespace)).id).toBe(
+      overrideView.id,
+    );
+
+    // Node-level RenderSelector beats VIEW_OVERRIDE and respects context
+    graph = unwrap(
+      addEdge(
+        graph,
+        {
+          id: asEdgeId('edge:node-selector-default'),
+          shape: SYSTEM_EDGE_SHAPES.RENDER_SELECTOR,
+          source: nodeId,
+          target: nodeSelectorView.id,
+          properties: new Map([['priority', 1]]),
+          metadata: {
+            created: createInstant(),
+            modified: createInstant(),
+            modifiedBy: SYSTEM_DEVICE_ID,
+          },
+        },
+        { deviceId: SYSTEM_DEVICE_ID },
+      ),
+    ).graph;
+    graph = unwrap(
+      addEdge(
+        graph,
+        {
+          id: asEdgeId('edge:node-selector-mobile'),
+          shape: SYSTEM_EDGE_SHAPES.RENDER_SELECTOR,
+          source: nodeId,
+          target: nodeMobileView.id,
+          properties: new Map<string, string | number>([
+            ['context', 'mobile'],
+            ['priority', 1],
+          ]),
+          metadata: {
+            created: createInstant(),
+            modified: createInstant(),
+            modifiedBy: SYSTEM_DEVICE_ID,
+          },
+        },
+        { deviceId: SYSTEM_DEVICE_ID },
+      ),
+    ).graph;
+
+    expect(unwrap(resolveViewDefinition(graph, nodeId, typeId, namespace)).id).toBe(
+      nodeSelectorView.id,
+    );
+    expect(unwrap(resolveViewDefinition(graph, nodeId, typeId, namespace, 'mobile')).id).toBe(
+      nodeMobileView.id,
+    );
+  });
 });

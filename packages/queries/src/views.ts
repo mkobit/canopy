@@ -25,11 +25,17 @@ import {
 import type { Query, Sort } from './model';
 import { getQueryDefinition } from './stored';
 
+export type ViewBindingKind =
+  'standalone' | 'shape-bound' | 'open-node' | 'entity-bound' | 'query-bound';
+
 export interface ViewDefinition {
   readonly name: string;
   readonly description?: string;
   readonly queryRef?: NodeId;
   readonly layout: string;
+  readonly bindingKind?: ViewBindingKind;
+  readonly rendererPluginRef?: string;
+  readonly isHermetic?: boolean;
   readonly sort?: readonly Sort[];
   readonly groupBy?: string;
   readonly displayProperties?: readonly string[];
@@ -44,7 +50,7 @@ export type SaveViewOptions = Readonly<{
 
 export interface ResolvedView {
   readonly definition: ViewDefinition;
-  readonly query: Query;
+  readonly query?: Query;
 }
 
 // Helper to return a scalar value directly
@@ -77,10 +83,20 @@ export function saveViewDefinition(
   const groupByValue = view.groupBy ? scalar(view.groupBy) : undefined;
   const pageSizeValue = view.pageSize ? scalar(view.pageSize) : undefined;
 
+  const bindingKindValue = view.bindingKind === undefined ? undefined : scalar(view.bindingKind);
+  const rendererPluginReferenceValue =
+    view.rendererPluginRef === undefined ? undefined : scalar(view.rendererPluginRef);
+  const isHermeticValue = view.isHermetic === undefined ? undefined : scalar(view.isHermetic);
+
   const properties = new Map<string, PropertyValue>([
     ['name', nameValue],
     ['layout', layoutValue],
     ...(view.queryRef ? [['queryRef', reference(view.queryRef)] as const] : []),
+    ...(bindingKindValue === undefined ? [] : [['bindingKind', bindingKindValue] as const]),
+    ...(rendererPluginReferenceValue === undefined
+      ? []
+      : [['rendererPluginRef', rendererPluginReferenceValue] as const]),
+    ...(isHermeticValue === undefined ? [] : [['isHermetic', isHermeticValue] as const]),
     ...(descriptionValue === undefined ? [] : [['description', descriptionValue] as const]),
     ...(sortValue === undefined ? [] : [['sort', sortValue] as const]),
     ...(groupByValue === undefined ? [] : [['groupBy', groupByValue] as const]),
@@ -111,6 +127,18 @@ export function saveViewDefinition(
     : err(newGraphResult.error);
 }
 
+const VALID_VIEW_BINDING_KINDS = new Set<string>([
+  'standalone',
+  'shape-bound',
+  'open-node',
+  'entity-bound',
+  'query-bound',
+]);
+
+function isViewBindingKind(value: unknown): value is ViewBindingKind {
+  return typeof value === 'string' && VALID_VIEW_BINDING_KINDS.has(value);
+}
+
 export function getViewDefinition(graph: Graph, nodeId: NodeId): Result<ViewDefinition, Error> {
   const node = graph.nodes.get(nodeId);
   if (!node) {
@@ -133,6 +161,9 @@ export function getViewDefinition(graph: Graph, nodeId: NodeId): Result<ViewDefi
   if (typeof layoutProperty !== 'string') return err(new Error('Invalid view layout'));
 
   const description = node.properties.get('description');
+  const bindingKindProperty = node.properties.get('bindingKind');
+  const rendererPluginReferenceProperty = node.properties.get('rendererPluginRef');
+  const isHermeticProperty = node.properties.get('isHermetic');
   const sortProperty = node.properties.get('sort');
   const groupBy = node.properties.get('groupBy');
   const displayProperties = node.properties.get('displayProperties');
@@ -157,6 +188,11 @@ export function getViewDefinition(graph: Graph, nodeId: NodeId): Result<ViewDefi
     name: nameProperty,
     layout: layoutProperty,
     ...(queryReferenceProperty !== undefined && { queryRef: asNodeId(queryReferenceProperty) }),
+    ...(isViewBindingKind(bindingKindProperty) && { bindingKind: bindingKindProperty }),
+    ...(typeof rendererPluginReferenceProperty === 'string' && {
+      rendererPluginRef: rendererPluginReferenceProperty,
+    }),
+    ...(typeof isHermeticProperty === 'boolean' && { isHermetic: isHermeticProperty }),
     ...(typeof description === 'string' && { description: description }),
     ...(sort && { sort }),
     ...(typeof groupBy === 'string' && { groupBy: groupBy }),
@@ -180,6 +216,10 @@ export function executeView(
   const resolved = resolveView(graph, viewNodeId);
   if (!resolved.ok) return err(resolved.error);
 
+  if (resolved.value.query === undefined) {
+    return ok({ definition: resolved.value.definition, nodes: [] });
+  }
+
   const queryResult = executeQuery(graph, resolved.value.query);
   if (!queryResult.ok) return err(queryResult.error);
 
@@ -192,7 +232,7 @@ export function resolveView(graph: Graph, viewNodeId: NodeId): Result<ResolvedVi
   if (!viewDefinition.ok) return err(viewDefinition.error);
 
   if (!viewDefinition.value.queryRef) {
-    return err(new Error(`View definition ${viewNodeId} does not have a queryRef`));
+    return ok({ definition: viewDefinition.value });
   }
 
   const queryDefinition = getQueryDefinition(graph, viewDefinition.value.queryRef);

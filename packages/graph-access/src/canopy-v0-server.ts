@@ -18,11 +18,13 @@ import type {
   PropertyValueKind,
   ReadConsistency,
   ReadConsistencyError,
+  ReadModelPort,
   Result,
   ValidationError,
   WritePrecondition,
 } from '@canopy/graph';
 import {
+  SYSTEM_EDGE_SHAPES,
   SYSTEM_IDS,
   ShapePropertyBindingSchema,
   asActorId,
@@ -53,6 +55,7 @@ import {
   err,
   extractPropertyTypeDefinition,
   fromThrowable,
+  getGraphIndexes,
   getGraphSnapshotAt,
   mergeEvents,
   ok,
@@ -198,7 +201,6 @@ interface BuiltOperationsResult {
 }
 
 const DEFAULT_MAX_VIEW_DEPTH = 16;
-const RENDER_SELECTOR_EDGE_TYPE = asShapeId('system:edgetype:render-selector');
 
 const createEmbeddedEventLogStore = (): EventLogStore => {
   const eventsCell = {
@@ -979,57 +981,66 @@ const extractViewDefinitionRecord = (node: Node): CanopyV0ViewDefinitionRecord =
   };
 };
 
-interface ResolvedSelectorMatch {
-  readonly viewNode: Node;
-  readonly priority: number;
-  readonly isDefault: boolean;
+const resolveCandidateViewNode = (
+  graph: Graph,
+  readModel: ReadModelPort,
+  request: CanopyV0ResolveViewRequest,
+): Node | undefined => {
+  const context = request.context ?? 'default';
+  const indexes = getGraphIndexes(graph);
+
+  const nodeSelector =
+    request.targetNodeId === undefined
+      ? undefined
+      : readModel.resolveRenderSelector(asNodeId(request.targetNodeId), context);
+  if (nodeSelector) return nodeSelector;
+
+  const shapeSelector =
+    request.targetShapeId === undefined
+      ? undefined
+      : readModel.resolveRenderSelector(asShapeId(request.targetShapeId), context);
+  if (shapeSelector) return shapeSelector;
+
+  const querySelector =
+    request.queryNodeId === undefined
+      ? undefined
+      : readModel.resolveRenderSelector(asNodeId(request.queryNodeId), context);
+  if (querySelector) return querySelector;
+
+  const overrideView =
+    request.targetNodeId === undefined
+      ? undefined
+      : indexes.viewOverrides.get(asNodeId(request.targetNodeId));
+  if (overrideView) return overrideView;
+
+  const defaultShapeView =
+    request.targetShapeId === undefined
+      ? undefined
+      : indexes.defaultViews.get(asShapeId(request.targetShapeId));
+  return defaultShapeView ?? graph.nodes.get(SYSTEM_IDS.VIEW_ALL_NODES);
+};
+
+interface ViewChainState {
+  readonly currentViewId: NodeId;
+  readonly context: string;
+  readonly visitedViewIds: readonly string[];
+  readonly visitedNodeIds: ReadonlySet<string>;
+  readonly depth: number;
+  readonly maxDepth: number;
 }
 
-const findSelectorCandidateViews = (
-  graph: Graph,
-  request: CanopyV0ResolveViewRequest,
-): readonly ResolvedSelectorMatch[] => {
-  const requestedContext = request.context ?? 'default';
-  return [...graph.edges.values()]
-    .filter(
-      (edge) =>
-        edge.shape === RENDER_SELECTOR_EDGE_TYPE ||
-        edge.shape === asShapeId('system:edgetype:view-override') ||
-        edge.shape === asShapeId('system:edgetype:default-view'),
-    )
-    .flatMap((edge): readonly ResolvedSelectorMatch[] => {
-      const edgeContext = edge.properties.get('context');
-      if (typeof edgeContext === 'string' && edgeContext !== requestedContext) return [];
-      const matchesTarget =
-        (request.targetNodeId !== undefined && edge.source === request.targetNodeId) ||
-        (request.targetShapeId !== undefined && edge.source === request.targetShapeId) ||
-        (request.queryNodeId !== undefined && edge.source === request.queryNodeId);
-      if (!matchesTarget) return [];
-      const viewNode = graph.nodes.get(edge.target);
-      if (!viewNode) return [];
-      const priorityValue = edge.properties.get('priority');
-      return [
-        {
-          viewNode,
-          priority: typeof priorityValue === 'number' ? priorityValue : 0,
-          isDefault: edge.properties.get('isDefault') === true,
-        },
-      ];
-    })
-    .toSorted((left, right) => {
-      if (left.priority !== right.priority) return right.priority - left.priority;
-      if (left.isDefault === right.isDefault) return 0;
-      return left.isDefault ? -1 : 1;
-    });
-};
+const hasNonViewRendererEdge = (graph: Graph, readModel: ReadModelPort, viewId: NodeId): boolean =>
+  [...readModel.neighbours(viewId, SYSTEM_EDGE_SHAPES.USES_RENDERER, 'out')].some(
+    (targetId) => graph.nodes.get(targetId)?.shape !== SYSTEM_IDS.VIEW_DEFINITION,
+  );
 
 const followViewChain = (
   graph: Graph,
-  currentViewId: string,
-  visitedViewIds: readonly string[],
-  maxDepth: number,
+  readModel: ReadModelPort,
+  state: ViewChainState,
 ): Readonly<{ terminalViewId: string; visitedPath: readonly string[]; cycleDetected: boolean }> => {
-  if (visitedViewIds.includes(currentViewId)) {
+  const { currentViewId, context, visitedViewIds, visitedNodeIds, depth, maxDepth } = state;
+  if (visitedNodeIds.has(currentViewId)) {
     return {
       terminalViewId: currentViewId,
       visitedPath: [...visitedViewIds, currentViewId],
@@ -1037,24 +1048,34 @@ const followViewChain = (
     };
   }
   const nextPath = [...visitedViewIds, currentViewId];
-  if (nextPath.length > maxDepth) {
-    return { terminalViewId: currentViewId, visitedPath: nextPath, cycleDetected: true };
-  }
-  const delegateEdge = graph.edges
-    .values()
-    .find(
-      (edge) =>
-        edge.source === currentViewId &&
-        (edge.shape === RENDER_SELECTOR_EDGE_TYPE ||
-          edge.shape === asShapeId('system:edgetype:uses-renderer')),
-    );
-  if (!delegateEdge) {
+  const nextVisited = new Set([...visitedNodeIds, currentViewId]);
+  const currentNode = graph.nodes.get(currentViewId);
+
+  // Leaf termination: explicit rendererPluginRef or outgoing USES_RENDERER to a non-view target.
+  const rendererReference = currentNode?.properties.get('rendererPluginRef');
+  if (
+    (typeof rendererReference === 'string' && rendererReference.length > 0) ||
+    hasNonViewRendererEdge(graph, readModel, currentViewId)
+  ) {
     return { terminalViewId: currentViewId, visitedPath: nextPath, cycleDetected: false };
   }
-  const targetNode = graph.nodes.get(delegateEdge.target);
-  return targetNode?.shape === SYSTEM_IDS.VIEW_DEFINITION
-    ? followViewChain(graph, targetNode.id, nextPath, maxDepth)
-    : { terminalViewId: currentViewId, visitedPath: nextPath, cycleDetected: false };
+
+  const nextViewNode = readModel.resolveRenderSelector(currentViewId, context);
+  if (!nextViewNode) {
+    // Leaf termination: host leaf primitive `layout` (or no further delegation).
+    return { terminalViewId: currentViewId, visitedPath: nextPath, cycleDetected: false };
+  }
+  if (depth >= maxDepth) {
+    return { terminalViewId: currentViewId, visitedPath: nextPath, cycleDetected: true };
+  }
+  return followViewChain(graph, readModel, {
+    currentViewId: nextViewNode.id,
+    context,
+    visitedViewIds: nextPath,
+    visitedNodeIds: nextVisited,
+    depth: depth + 1,
+    maxDepth,
+  });
 };
 
 const resolveViewNodesForDisplay = (
@@ -1979,22 +2000,36 @@ const createViewsHandlers = (registry: GraphRegistryStore): CanopyV0ServiceHandl
     );
     if (!consistent.ok) return consistent;
     const graph = consistent.value.graph;
+    const context = request.context ?? 'default';
+    const readModel = createIndexedReadModel(graph);
 
-    const directViewNode =
-      request.viewNodeId === undefined ? undefined : graph.nodes.get(asNodeId(request.viewNodeId));
-    const selectedMatch = directViewNode ?? findSelectorCandidateViews(graph, request)[0]?.viewNode;
-    const fallbackViewNode = selectedMatch ?? graph.nodes.get(SYSTEM_IDS.VIEW_ALL_NODES);
-    if (!fallbackViewNode) {
-      return err(createGraphAccessError('NOT_FOUND', 'No matching ViewDefinition found'));
+    const entryViewNode = (() => {
+      if (request.viewNodeId !== undefined) {
+        const directViewNode = graph.nodes.get(asNodeId(request.viewNodeId));
+        return directViewNode?.shape === SYSTEM_IDS.VIEW_DEFINITION ? directViewNode : undefined;
+      }
+      return resolveCandidateViewNode(graph, readModel, request);
+    })();
+    if (!entryViewNode) {
+      return err(
+        createGraphAccessError(
+          'NOT_FOUND',
+          request.viewNodeId === undefined
+            ? 'No matching ViewDefinition found'
+            : `ViewDefinition not found: ${request.viewNodeId}`,
+        ),
+      );
     }
 
-    const chain = followViewChain(
-      graph,
-      fallbackViewNode.id,
-      [],
-      request.maxDepth ?? DEFAULT_MAX_VIEW_DEPTH,
-    );
-    const terminalNode = graph.nodes.get(asNodeId(chain.terminalViewId)) ?? fallbackViewNode;
+    const chain = followViewChain(graph, readModel, {
+      currentViewId: entryViewNode.id,
+      context,
+      visitedViewIds: [],
+      visitedNodeIds: new Set(),
+      depth: 0,
+      maxDepth: request.maxDepth ?? DEFAULT_MAX_VIEW_DEPTH,
+    });
+    const terminalNode = graph.nodes.get(asNodeId(chain.terminalViewId)) ?? entryViewNode;
     const viewRecord = extractViewDefinitionRecord(terminalNode);
     const nodes = resolveViewNodesForDisplay(
       graph,

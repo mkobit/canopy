@@ -359,6 +359,113 @@ describe('TypeSpec canopy.v0 server router and client SDK', () => {
       expect(cycledView.value.cycleDetected).toBe(true);
     }
 
+    // Missing or non-ViewDefinition viewNodeId returns NOT_FOUND
+    const missingView = await client.views.resolveView({
+      graphId,
+      viewNodeId: 'view:does-not-exist',
+    });
+    expect(missingView.ok).toBe(false);
+    if (!missingView.ok) {
+      expect(missingView.error.category).toBe('NOT_FOUND');
+    }
+
+    const nonViewTarget = await client.views.resolveView({
+      graphId,
+      viewNodeId: 'setting:shape-density',
+    });
+    expect(nonViewTarget.ok).toBe(false);
+    if (!nonViewTarget.ok) {
+      expect(nonViewTarget.error.category).toBe('NOT_FOUND');
+    }
+
+    // Multi-hop RenderSelector chain with context, USES_RENDERER leaf termination, and maxDepth
+    const chainSetupEvents: readonly GraphEvent[] = [
+      {
+        type: 'NodeCreated',
+        eventId: createEventId(),
+        id: asNodeId('renderer:custom-card'),
+        properties: new Map([['name', 'Custom Card Renderer']]),
+        timestamp: createInstant(),
+        deviceId,
+      },
+      {
+        type: 'NodeCreated',
+        eventId: createEventId(),
+        id: asNodeId('view:chain-root'),
+        shapeId: SYSTEM_IDS.VIEW_DEFINITION,
+        properties: new Map([
+          ['name', 'Chain Root'],
+          ['layout', 'layout-stack'],
+        ]),
+        timestamp: createInstant(),
+        deviceId,
+      },
+      {
+        type: 'NodeCreated',
+        eventId: createEventId(),
+        id: asNodeId('view:chain-leaf'),
+        shapeId: SYSTEM_IDS.VIEW_DEFINITION,
+        properties: new Map([
+          ['name', 'Chain Leaf'],
+          ['layout', 'layout-card'],
+        ]),
+        timestamp: createInstant(),
+        deviceId,
+      },
+      {
+        type: 'EdgeCreated',
+        eventId: createEventId(),
+        id: createEdgeId(),
+        shapeId: asShapeId('system:edgetype:render-selector'),
+        source: asNodeId('view:chain-root'),
+        target: asNodeId('view:chain-leaf'),
+        properties: new Map<string, string | number>([
+          ['context', 'compact'],
+          ['priority', 5],
+        ]),
+        timestamp: createInstant(),
+        deviceId,
+      },
+      {
+        type: 'EdgeCreated',
+        eventId: createEventId(),
+        id: createEdgeId(),
+        shapeId: asShapeId('system:edgetype:uses-renderer'),
+        source: asNodeId('view:chain-leaf'),
+        target: asNodeId('renderer:custom-card'),
+        properties: new Map(),
+        timestamp: createInstant(),
+        deviceId,
+      },
+    ];
+    const chainCommit = await session.commit(chainSetupEvents);
+    expect(chainCommit.ok).toBe(true);
+
+    const chainedView = await client.views.resolveView({
+      graphId,
+      viewNodeId: 'view:chain-root',
+      context: 'compact',
+    });
+    expect(chainedView.ok).toBe(true);
+    if (chainedView.ok) {
+      expect(chainedView.value.cycleDetected).toBe(false);
+      expect(chainedView.value.view.viewNodeId).toBe('view:chain-leaf');
+      expect(chainedView.value.resolvedPathViewIds).toEqual(['view:chain-root', 'view:chain-leaf']);
+      expect(chainedView.value.leafRenderer).toBe('layout-card');
+    }
+
+    const depthLimitedView = await client.views.resolveView({
+      graphId,
+      viewNodeId: 'view:chain-root',
+      context: 'compact',
+      maxDepth: 0,
+    });
+    expect(depthLimitedView.ok).toBe(true);
+    if (depthLimitedView.ok) {
+      expect(depthLimitedView.value.cycleDetected).toBe(true);
+      expect(depthLimitedView.value.resolvedPathViewIds).toEqual(['view:chain-root']);
+    }
+
     // Setting resolution cascade (shape override + schema default fallback)
     const setting = await client.views.resolveSetting({
       graphId,
