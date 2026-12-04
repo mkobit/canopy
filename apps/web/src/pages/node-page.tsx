@@ -71,12 +71,7 @@ export const NodePage = () => {
   };
 
   const handlePropertyChange = (key: string, value: PropertyValue) => {
-    setEditedProperties((previous) => {
-      const next = new Map(previous);
-      // eslint-disable-next-line functional/immutable-data
-      next.set(key, value);
-      return next;
-    });
+    setEditedProperties((previous) => new Map([...previous, [key, value]]));
     return undefined;
   };
 

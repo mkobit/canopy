@@ -81,9 +81,9 @@ export const PropertyInput: React.FC<PropertyInputProperties> = ({
             value={item}
             {...(kind && kind !== 'list' ? { kind } : {})}
             onChange={(newItem) => {
-              const newItems = [...value];
-              // eslint-disable-next-line functional/immutable-data
-              newItems[index] = newItem;
+              const newItems = value.map((existing, existingIndex) =>
+                existingIndex === index ? newItem : existing,
+              );
               onChange(newItems);
               return undefined;
             }}

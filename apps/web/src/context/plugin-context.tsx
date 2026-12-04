@@ -1,6 +1,4 @@
 /* eslint-disable functional/no-try-statements -- WASM integration requires boundary exception handling */
-/* eslint-disable functional/no-loop-statements -- Staging graph events requires sequential iteration */
-/* eslint-disable functional/immutable-data -- Map mutations are encapsulated within event parsing */
 /* eslint-disable max-lines-per-function -- Context provider exposes multiple complex hooks */
 /* eslint-disable @typescript-eslint/no-explicit-any -- WASM and JCO output contains dynamically-typed structures */
 /* eslint-disable unicorn/prefer-direct-iteration -- WIT inputs format matches object entries exactly */
@@ -128,22 +126,23 @@ export const PluginProvider: React.FC<{ readonly children: React.ReactNode }> = 
       return;
     }
 
-    const plugins: PluginManifest[] = [];
-    for (const node of graph.nodes.values()) {
+    const plugins: readonly PluginManifest[] = [...graph.nodes.values()].flatMap((node) => {
       if (node.shape !== SYSTEM_IDS.TYPE_PLUGIN) {
-        continue;
+        return [];
       }
 
       const manifestString = node.properties.get('manifest');
-      if (typeof manifestString === 'string') {
-        try {
-          const parsed = JSON.parse(manifestString) as PluginManifest;
-          plugins.push(parsed);
-        } catch (error) {
-          console.error('Failed to parse plugin manifest:', error);
-        }
+      if (typeof manifestString !== 'string') {
+        return [];
       }
-    }
+
+      try {
+        return [JSON.parse(manifestString) as PluginManifest];
+      } catch (error) {
+        console.error('Failed to parse plugin manifest:', error);
+        return [];
+      }
+    });
     setLoadedPlugins(plugins);
   }, [graph]);
 
@@ -234,15 +233,12 @@ export const PluginProvider: React.FC<{ readonly children: React.ReactNode }> = 
           const eventIdString = event_.val.eventId || crypto.randomUUID();
 
           if (event_.tag === 'node-created') {
-            const properties = new Map<string, any>();
-            if (event_.val.properties) {
-              for (const entry of event_.val.properties) {
-                // Map properties
-                const value =
-                  entry.value.tag === 'integer' ? Number(entry.value.val) : entry.value.val;
-                properties.set(entry.name, value);
-              }
-            }
+            const properties = new Map<string, any>(
+              (event_.val.properties ?? []).map((entry: any) => [
+                entry.name,
+                entry.value.tag === 'integer' ? Number(entry.value.val) : entry.value.val,
+              ]),
+            );
             const shapeId =
               typeof event_.val.shapeId === 'string' && event_.val.shapeId.length > 0
                 ? asShapeId(event_.val.shapeId)
@@ -260,14 +256,12 @@ export const PluginProvider: React.FC<{ readonly children: React.ReactNode }> = 
               }),
             };
           } else if (event_.tag === 'node-properties-updated') {
-            const changes = new Map<string, any>();
-            if (event_.val.changes) {
-              for (const entry of event_.val.changes) {
-                const value =
-                  entry.value.tag === 'integer' ? Number(entry.value.val) : entry.value.val;
-                changes.set(entry.name, value);
-              }
-            }
+            const changes = new Map<string, any>(
+              (event_.val.changes ?? []).map((entry: any) => [
+                entry.name,
+                entry.value.tag === 'integer' ? Number(entry.value.val) : entry.value.val,
+              ]),
+            );
             return {
               type: 'NodePropertiesUpdated',
               eventId: asEventId(eventIdString),
