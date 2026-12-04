@@ -7,7 +7,7 @@ This directory provides stateless React components for rendering (`PropertyDispl
 ## Interface
 
 - `[property-display.tsx:PropertyDisplay]` `React.FC<PropertyDisplayProperties>` accepting `readonly value: PropertyValue`, `className?: string`, `kind?: PropertyValueKind`.
-- `[property-input.tsx:PropertyInput]` `React.FC<PropertyInputProperties>` accepting `readonly value: PropertyValue`, `className?: string | undefined`, `kind?: PropertyValueKind | undefined`, `onChange: (value: PropertyValue) => unknown`.
+- `[property-input.tsx:PropertyInput]` React component accepting `readonly value: PropertyValue`, `readonly className?: string | undefined`, `readonly kind?: PropertyValueKind | undefined`, and `readonly onChange: (value: PropertyValue) => unknown`.
 
 ## Invariants
 
@@ -15,7 +15,7 @@ This directory provides stateless React components for rendering (`PropertyDispl
 - `[property-display.tsx:ScalarDisplay]` Renders `'null'` span immediately when `value === null`; returns `null` when `inferredKind === 'list'`.
 - `[property-display.tsx:ScalarDisplay]` When `inferredKind === 'external-reference'`, requires `typeof value === 'object' && 'graph' in value && 'target' in value`, otherwise renders `'Invalid ExtRef'`.
 - `[property-display.tsx:inferKind]` Without explicit `kind`, infers only `'boolean'`, `'number'`, `'external-reference'` (`object !== null` with `'graph'`), or `'text'`.
-- `[property-input.tsx:PropertyInputProperties]` All fields on `PropertyInputData` and `PropertyInputEvents` are `readonly`.
+- `[property-input.tsx:PropertyInput]` All input and event prop fields (`value`, `className`, `kind`, `onChange`) are `readonly`.
 - `[property-input.tsx:PropertyInput]` List item updates, removals, and additions produce new arrays (`[...value]`, `value.filter`, `[...value, newItem]`) passed to `onChange` without mutating the input `value` prop; strips `kind === 'list'` for item `ScalarInput`.
 - `[property-input.tsx:ScalarInput]` Returns `null` when `activeKind === 'list'`; wraps edited values with `asInstant`, `asPlainDate`, `asNodeId`, and `asGraphId` when `activeKind` matches those branded types.
 - `[property-input.tsx:inferKind]` Without explicit `kind`, infers only `'boolean'`, `'number'`, `'external-reference'` (`object !== null` with `'graph'`), or `'text'`.
