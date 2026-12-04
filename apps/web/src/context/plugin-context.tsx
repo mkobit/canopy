@@ -1,7 +1,4 @@
 /* eslint-disable functional/no-try-statements -- WASM integration requires boundary exception handling */
-/* eslint-disable functional/no-loop-statements -- Staging graph events requires sequential iteration */
-/* eslint-disable functional/immutable-data -- Map mutations are encapsulated within event parsing */
-/* eslint-disable functional/no-let -- Local variables used during WASM type conversions */
 /* eslint-disable max-lines-per-function -- Context provider exposes multiple complex hooks */
 /* eslint-disable @typescript-eslint/no-explicit-any -- WASM and JCO output contains dynamically-typed structures */
 /* eslint-disable unicorn/prefer-direct-iteration -- WIT inputs format matches object entries exactly */
@@ -102,6 +99,21 @@ const PluginContext = createContext<PluginContextType>({
 
 const STATIC_PLUGINS: ReadonlyMap<string, any> = new Map([['Mock Wizard Plugin', mockPlugin]]);
 
+const toWitValue = (value: any): { readonly tag: string; readonly val: any } => {
+  if (typeof value === 'string') {
+    return { tag: 'text', val: value };
+  }
+  if (typeof value === 'number') {
+    return Number.isInteger(value)
+      ? { tag: 'integer', val: BigInt(value) }
+      : { tag: 'decimal', val: value };
+  }
+  if (typeof value === 'boolean') {
+    return { tag: 'boolean', val: value };
+  }
+  return { tag: Array.isArray(value) ? 'list-of-text' : 'none', val: value };
+};
+
 export const PluginProvider: React.FC<{ readonly children: React.ReactNode }> = ({ children }) => {
   const { graph, session: parentSession } = useGraph();
   const [loadedPlugins, setLoadedPlugins] = useState<readonly PluginManifest[]>([]);
@@ -114,22 +126,23 @@ export const PluginProvider: React.FC<{ readonly children: React.ReactNode }> = 
       return;
     }
 
-    const plugins: PluginManifest[] = [];
-    for (const node of graph.nodes.values()) {
+    const plugins: readonly PluginManifest[] = [...graph.nodes.values()].flatMap((node) => {
       if (node.shape !== SYSTEM_IDS.TYPE_PLUGIN) {
-        continue;
+        return [];
       }
 
       const manifestString = node.properties.get('manifest');
-      if (typeof manifestString === 'string') {
-        try {
-          const parsed = JSON.parse(manifestString) as PluginManifest;
-          plugins.push(parsed);
-        } catch (error) {
-          console.error('Failed to parse plugin manifest:', error);
-        }
+      if (typeof manifestString !== 'string') {
+        return [];
       }
-    }
+
+      try {
+        return [JSON.parse(manifestString) as PluginManifest];
+      } catch (error) {
+        console.error('Failed to parse plugin manifest:', error);
+        return [];
+      }
+    });
     setLoadedPlugins(plugins);
   }, [graph]);
 
@@ -202,28 +215,10 @@ export const PluginProvider: React.FC<{ readonly children: React.ReactNode }> = 
 
     try {
       // Map inputs to WIT format
-      const witInputs = [...inputs.entries()].map(([fieldName, value]) => {
-        let tag = 'none';
-        let value_: any = value;
-        if (typeof value === 'string') {
-          tag = 'text';
-        } else if (typeof value === 'number') {
-          if (Number.isInteger(value)) {
-            tag = 'integer';
-            value_ = BigInt(value);
-          } else {
-            tag = 'decimal';
-          }
-        } else if (typeof value === 'boolean') {
-          tag = 'boolean';
-        } else if (Array.isArray(value)) {
-          tag = 'list-of-text';
-        }
-        return {
-          fieldName,
-          value: { tag, val: value_ },
-        };
-      });
+      const witInputs = [...inputs.entries()].map(([fieldName, value]) => ({
+        fieldName,
+        value: toWitValue(value),
+      }));
 
       const submissionResult = activeWizard.wizardSessionInstance.handleStepSubmission(witInputs);
       const stepResult =
@@ -238,17 +233,12 @@ export const PluginProvider: React.FC<{ readonly children: React.ReactNode }> = 
           const eventIdString = event_.val.eventId || crypto.randomUUID();
 
           if (event_.tag === 'node-created') {
-            const properties = new Map<string, any>();
-            if (event_.val.properties) {
-              for (const entry of event_.val.properties) {
-                // Map properties
-                let value = entry.value.val;
-                if (entry.value.tag === 'integer') {
-                  value = Number(value);
-                }
-                properties.set(entry.name, value);
-              }
-            }
+            const properties = new Map<string, any>(
+              (event_.val.properties ?? []).map((entry: any) => [
+                entry.name,
+                entry.value.tag === 'integer' ? Number(entry.value.val) : entry.value.val,
+              ]),
+            );
             const shapeId =
               typeof event_.val.shapeId === 'string' && event_.val.shapeId.length > 0
                 ? asShapeId(event_.val.shapeId)
@@ -266,16 +256,12 @@ export const PluginProvider: React.FC<{ readonly children: React.ReactNode }> = 
               }),
             };
           } else if (event_.tag === 'node-properties-updated') {
-            const changes = new Map<string, any>();
-            if (event_.val.changes) {
-              for (const entry of event_.val.changes) {
-                let value = entry.value.val;
-                if (entry.value.tag === 'integer') {
-                  value = Number(value);
-                }
-                changes.set(entry.name, value);
-              }
-            }
+            const changes = new Map<string, any>(
+              (event_.val.changes ?? []).map((entry: any) => [
+                entry.name,
+                entry.value.tag === 'integer' ? Number(entry.value.val) : entry.value.val,
+              ]),
+            );
             return {
               type: 'NodePropertiesUpdated',
               eventId: asEventId(eventIdString),

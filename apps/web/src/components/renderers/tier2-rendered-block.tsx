@@ -112,8 +112,7 @@ const useTier2Output = (
   });
   useEffect(() => {
     if (getCachedRender(cacheKey) !== undefined) return undefined;
-    // eslint-disable-next-line functional/no-let -- cancellation flag for superseded renders
-    let cancelled = false;
+    const controller = new AbortController();
     void (async (): Promise<void> => {
       const result = await executeSandboxedGuestPluginInWorker(
         createGraphAccessContext({ graph }),
@@ -121,7 +120,7 @@ const useTier2Output = (
         contentToInput(node),
         guestId,
       );
-      if (cancelled) return;
+      if (controller.signal.aborted) return;
       if (result.ok) {
         setCachedRender(cacheKey, result.value);
         setState({ status: 'ready', html: result.value });
@@ -133,7 +132,7 @@ const useTier2Output = (
       }
     })();
     return (): void => {
-      cancelled = true;
+      controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by cacheKey
   }, [cacheKey]);

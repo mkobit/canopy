@@ -20,20 +20,19 @@ const PRIORITIES: readonly string[] = ['low', 'medium', 'high'];
 const TASK_STATUSES: readonly string[] = ['todo', 'in-progress', 'done'];
 const PROJECT_STATUSES: readonly string[] = ['planning', 'in-progress', 'completed', 'on-hold'];
 
-function createLcg(seed: number): () => number {
-  // eslint-disable-next-line functional/no-let -- seedable LCG random number generator state
-  let state = seed;
-  return () => {
-    state = (state * 1_664_525 + 1_013_904_223) % 4_294_967_296;
-    return state / 4_294_967_296;
-  };
+function nextLcgState(state: number): number {
+  return (state * 1_664_525 + 1_013_904_223) % 4_294_967_296;
 }
 
 export function generateNodePayload(index: number, seed?: number): GeneratedNode {
-  const rng = seed === undefined ? undefined : createLcg(seed + index * 1000);
-  const nextRandom = (): number => (rng ? rng() : Math.random());
+  const state1 = seed === undefined ? 0 : nextLcgState(seed + index * 1000);
+  const state2 = nextLcgState(state1);
+  const state3 = nextLcgState(state2);
+  const random1 = seed === undefined ? Math.random() : state1 / 4_294_967_296;
+  const random2 = seed === undefined ? Math.random() : state2 / 4_294_967_296;
+  const random3 = seed === undefined ? Math.random() : state3 / 4_294_967_296;
 
-  const typeIndex = Math.floor(nextRandom() * NODE_TYPES.length);
+  const typeIndex = Math.floor(random1 * NODE_TYPES.length);
   const rawType = NODE_TYPES[typeIndex % NODE_TYPES.length] ?? 'system:node-type:markdown';
   const shape = asShapeId(rawType);
   const id = asNodeId(`node-seed-${index}`);
@@ -51,7 +50,7 @@ export function generateNodePayload(index: number, seed?: number): GeneratedNode
   }
 
   if (rawType === 'system:node-type:code-block') {
-    const langIndex = Math.floor(nextRandom() * LANGUAGES.length);
+    const langIndex = Math.floor(random2 * LANGUAGES.length);
     const language = LANGUAGES[langIndex % LANGUAGES.length] ?? 'typescript';
     return {
       id,
@@ -66,7 +65,7 @@ export function generateNodePayload(index: number, seed?: number): GeneratedNode
   }
 
   if (rawType === 'user:node-type:project') {
-    const statusIndex = Math.floor(nextRandom() * PROJECT_STATUSES.length);
+    const statusIndex = Math.floor(random2 * PROJECT_STATUSES.length);
     const status = PROJECT_STATUSES[statusIndex % PROJECT_STATUSES.length] ?? 'in-progress';
     return {
       id,
@@ -81,9 +80,9 @@ export function generateNodePayload(index: number, seed?: number): GeneratedNode
   }
 
   if (rawType === 'user:node-type:task') {
-    const statusIndex = Math.floor(nextRandom() * TASK_STATUSES.length);
+    const statusIndex = Math.floor(random2 * TASK_STATUSES.length);
     const status = TASK_STATUSES[statusIndex % TASK_STATUSES.length] ?? 'todo';
-    const prioIndex = Math.floor(nextRandom() * PRIORITIES.length);
+    const prioIndex = Math.floor(random3 * PRIORITIES.length);
     const priority = PRIORITIES[prioIndex % PRIORITIES.length] ?? 'medium';
     return {
       id,

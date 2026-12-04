@@ -28,3 +28,7 @@ Canopy is a graph-based personal knowledge management system built around an imm
 ## System Verification
 
 - Run: `bun test`
+
+## Security
+
+- See [Security policy](./SECURITY.md) for vulnerability reporting, threat model links, and dependency audit allowlist rules.

@@ -1,5 +1,5 @@
-/* eslint-disable unicorn/no-top-level-assignment-in-function -- lazy singleton purifier cache */
 import createDOMPurify from 'dompurify';
+import { once } from 'remeda';
 
 type Purifier = ReturnType<typeof createDOMPurify>;
 
@@ -26,14 +26,8 @@ export const sanitizeStyleValue = (style: string): string =>
 // Lazily bind DOMPurify to the global `window` on first use (the default export
 // is a factory until a window is available) and install the style-narrowing
 // hook once. DOMPurify hooks mutate nodes in place, inherent to DOM sanitization.
-// eslint-disable-next-line functional/no-let, functional/prefer-immutable-types -- memoized singleton purifier (DOMPurify instance is mutable by contract)
-let purifier: Purifier | undefined;
-
 // eslint-disable-next-line functional/prefer-immutable-types -- returns the mutable DOMPurify instance by contract
-const getPurifier = (): Purifier => {
-  if (purifier !== undefined) {
-    return purifier;
-  }
+const getPurifier = once((): Purifier => {
   const created = createDOMPurify(globalThis);
   // eslint-disable-next-line functional/prefer-immutable-types -- DOMPurify hook receives a mutable DOM node by contract
   created.addHook('afterSanitizeAttributes', (node: Element) => {
@@ -48,9 +42,8 @@ const getPurifier = (): Purifier => {
       node.removeAttribute('style');
     }
   });
-  purifier = created;
   return created;
-};
+});
 
 // Sanitize untrusted plugin HTML for Tier-1 inline rendering. DOMPurify strips
 // scripts and event-handler attributes (`SANITIZE_DOM`) and namespaces `id`/

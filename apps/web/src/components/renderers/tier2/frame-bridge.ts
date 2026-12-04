@@ -90,21 +90,25 @@ export const createFrameBridge = (
   getFrameWindow: () => unknown,
   handlers: FrameBridgeHandlers = {},
 ): FrameBridge => {
-  // eslint-disable-next-line functional/no-let -- rotatable per-frame nonce
-  let nonce = initialNonce;
-  // eslint-disable-next-line functional/no-let -- sliding-window rate-limit state
-  let windowStart = 0;
-  // eslint-disable-next-line functional/no-let -- sliding-window rate-limit state
-  let windowCount = 0;
+  const state = {
+    current: {
+      nonce: initialNonce,
+      windowStart: 0,
+      windowCount: 0,
+    },
+  };
 
   const withinRateLimit = (): boolean => {
     const now = performance.now();
-    if (now - windowStart > FRAME_MESSAGE_RATE_WINDOW_MS) {
-      windowStart = now;
-      windowCount = 0;
-    }
-    windowCount += 1;
-    return windowCount <= FRAME_MESSAGE_RATE_LIMIT;
+    const expired = now - state.current.windowStart > FRAME_MESSAGE_RATE_WINDOW_MS;
+    const nextStart = expired ? now : state.current.windowStart;
+    const nextCount = (expired ? 0 : state.current.windowCount) + 1;
+    state.current = {
+      ...state.current,
+      windowStart: nextStart,
+      windowCount: nextCount,
+    };
+    return nextCount <= FRAME_MESSAGE_RATE_LIMIT;
   };
 
   return {
@@ -113,7 +117,7 @@ export const createFrameBridge = (
         return;
       }
       const outcome = validateInboundFrameMessage(event, {
-        nonce,
+        nonce: state.current.nonce,
         frameWindow: getFrameWindow(),
       });
       if (!outcome.accepted) {
@@ -125,7 +129,10 @@ export const createFrameBridge = (
       }
     },
     rotateNonce: (next): void => {
-      nonce = next;
+      state.current = {
+        ...state.current,
+        nonce: next,
+      };
     },
   };
 };
