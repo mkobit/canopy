@@ -113,10 +113,7 @@ const toWitValue = (value: any): { readonly tag: string; readonly val: any } => 
   if (typeof value === 'boolean') {
     return { tag: 'boolean', val: value };
   }
-  if (Array.isArray(value)) {
-    return { tag: 'list-of-text', val: value };
-  }
-  return { tag: 'none', val: value };
+  return { tag: Array.isArray(value) ? 'list-of-text' : 'none', val: value };
 };
 
 export const PluginProvider: React.FC<{ readonly children: React.ReactNode }> = ({ children }) => {
