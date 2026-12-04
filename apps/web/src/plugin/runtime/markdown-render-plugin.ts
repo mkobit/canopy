@@ -1,6 +1,5 @@
-/* eslint-disable functional/no-let -- module-level instantiation cache for the WASM guest */
-/* eslint-disable unicorn/no-top-level-assignment-in-function -- lazy singleton instantiation cache */
 /* eslint-disable @typescript-eslint/no-unsafe-type-assertion -- bridging the jco ImportObject shape */
+import { once } from 'remeda';
 import { WASIShim } from '@bytecodealliance/preview2-shim/instantiation';
 import type { WasmHostBindings } from '@canopy/plugin-host';
 // The transpiled component and its core modules are build-time artifacts of the
@@ -31,21 +30,16 @@ const getCoreModule = async (name: string): Promise<WebAssembly.Module> => {
   return WebAssembly.compile(await response.arrayBuffer());
 };
 
-let instancePromise: Promise<Root> | undefined;
-
 // Instantiate the Markdown component once and reuse it across every block. WASI
 // imports come from the sandboxed preview2 browser shim; `plugin-manifest` is a
 // pure record interface with no host functions, so an empty object satisfies it.
-const instantiateOnce = (): Promise<Root> => {
-  instancePromise ??= (async (): Promise<Root> => {
-    const imports = {
-      ...new WASIShim().getImportObject(),
-      'canopy:graph/plugin-manifest': {},
-    } as unknown as ImportObject;
-    return instantiate(getCoreModule, imports);
-  })();
-  return instancePromise;
-};
+const instantiateOnce = once(async (): Promise<Root> => {
+  const imports = {
+    ...new WASIShim().getImportObject(),
+    'canopy:graph/plugin-manifest': {},
+  } as unknown as ImportObject;
+  return instantiate(getCoreModule, imports);
+});
 
 // `WasmGuestPlugin` adapter fed to `executeSandboxedGuestPlugin`. The Markdown
 // guest declares no host capabilities, so `hostBindings` is unused; the guest's

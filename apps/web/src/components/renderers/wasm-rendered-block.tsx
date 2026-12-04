@@ -52,12 +52,11 @@ const WasmRenderInner: React.FC<WasmRenderedBlockProperties & Readonly<{ cacheKe
       return;
     }
 
-    // eslint-disable-next-line functional/no-let -- cancellation flag for superseded renders
-    let cancelled = false;
+    const controller = new AbortController();
 
     void (async (): Promise<void> => {
       const result = await executeWasmRender(graph, pluginNode, node);
-      if (cancelled) {
+      if (controller.signal.aborted) {
         return;
       }
       if (result.ok) {
@@ -74,7 +73,7 @@ const WasmRenderInner: React.FC<WasmRenderedBlockProperties & Readonly<{ cacheKe
     })();
 
     return (): void => {
-      cancelled = true;
+      controller.abort();
     };
     // Keyed by cacheKey (node, view, renderer, grant, and content hash); inputs stable within a key.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by cacheKey

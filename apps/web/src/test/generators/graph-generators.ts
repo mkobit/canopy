@@ -33,13 +33,20 @@ export type GenerateVaultOptions = Readonly<{
 
 const SYSTEM_DEVICE_ID = asDeviceId('00000000-0000-0000-0000-000000000000');
 
-function createLcg(seed: number): () => number {
-  // eslint-disable-next-line functional/no-let -- seedable LCG random number generator state
-  let state = seed;
-  return () => {
-    state = (state * 1_664_525 + 1_013_904_223) % 4_294_967_296;
-    return state / 4_294_967_296;
-  };
+function nextLcgState(state: number): number {
+  return (state * 1_664_525 + 1_013_904_223) % 4_294_967_296;
+}
+
+function generateLcgPairs(state: number, remaining: number): readonly Readonly<[number, number]>[] {
+  if (remaining <= 0) {
+    return [];
+  }
+  const firstState = nextLcgState(state);
+  const secondState = nextLcgState(firstState);
+  return [
+    [firstState / 4_294_967_296, secondState / 4_294_967_296],
+    ...generateLcgPairs(secondState, remaining - 1),
+  ];
 }
 
 function buildSchemaNodes(seed?: number): readonly Readonly<[NodeId, Node]>[] {
@@ -213,8 +220,10 @@ function buildContentEdges(
   seed?: number,
 ): readonly Readonly<[EdgeId, Edge]>[] {
   if (nodeIds.length < 2) return [];
-  const rng = seed === undefined ? undefined : createLcg(seed + 9999);
-  const nextRandom = (): number => (rng ? rng() : Math.random());
+  const randomPairs: readonly Readonly<[number, number]>[] =
+    seed === undefined
+      ? Array.from({ length: edgeCount }, () => [Math.random(), Math.random()] as const)
+      : generateLcgPairs(seed + 9999, edgeCount);
 
   const edgeTypeIds: readonly string[] = [
     'user:edge-type:child-of',
@@ -223,8 +232,9 @@ function buildContentEdges(
   ];
 
   return Array.from({ length: edgeCount }, (_, index): Readonly<[EdgeId, Edge]> | undefined => {
-    const sourceIndex = Math.floor(nextRandom() * nodeIds.length);
-    const targetIndex = Math.floor(nextRandom() * nodeIds.length);
+    const [sourceRandom = 0, targetRandom = 0] = randomPairs[index] ?? [];
+    const sourceIndex = Math.floor(sourceRandom * nodeIds.length);
+    const targetIndex = Math.floor(targetRandom * nodeIds.length);
     if (sourceIndex === targetIndex) return undefined;
 
     const sourceId = nodeIds[sourceIndex % nodeIds.length];

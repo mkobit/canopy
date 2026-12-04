@@ -39,34 +39,19 @@ export const InteractiveGraphView = () => {
   const initialNodes = useMemo(() => {
     if (!graph) return [];
 
-    // eslint-disable-next-line functional/no-let
-    let x = 100;
-    // eslint-disable-next-line functional/no-let
-    let y = 100;
     const spacingX = 350;
     const spacingY = 200;
     const rowLimit = 4;
-    // eslint-disable-next-line functional/no-let
-    let currentInRow = 0;
 
-    return [...graph.nodes.values()].map((node) => {
-      const pos = { x, y };
-      currentInRow++;
-      if (currentInRow >= rowLimit) {
-        currentInRow = 0;
-        x = 100;
-        y += spacingY;
-      } else {
-        x += spacingX;
-      }
-
-      return {
-        id: node.id,
-        type: 'customNode',
-        position: pos,
-        data: { node },
-      };
-    });
+    return [...graph.nodes.values()].map((node, index) => ({
+      id: node.id,
+      type: 'customNode',
+      position: {
+        x: 100 + (index % rowLimit) * spacingX,
+        y: 100 + Math.floor(index / rowLimit) * spacingY,
+      },
+      data: { node },
+    }));
   }, [graph]);
 
   const initialEdges = useMemo(() => {
