@@ -1,13 +1,13 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "moduleResolution": "bundler",
-    "target": "ESNext",
-    "module": "ESNext",
-    "lib": ["ESNext"],
-    "skipLibCheck": true,
-    "noEmit": true,
-    "types": ["bun-types"]
+    "outDir": "./dist",
+    "rootDir": "./src",
+    "types": ["bun-types", "node"]
   },
-  "include": ["src/**/*"]
+  "include": ["src/**/*"],
+  "references": [
+    { "path": "../../packages/graph/tsconfig.build.json" },
+    { "path": "../../packages/graph-access/tsconfig.build.json" }
+  ]
 }

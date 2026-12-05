@@ -13,10 +13,13 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@canopy/graph": "workspace:*",
+    "@canopy/graph-access": "workspace:*",
     "@effect/platform-node": "4.1.4",
     "effect": "4.1.4"
   },
   "devDependencies": {
+    "@canopy/server": "workspace:*",
     "typescript": "6.0.3"
   }
 }
