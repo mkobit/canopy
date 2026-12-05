@@ -3,7 +3,7 @@ import { renderHook, act, waitFor } from '@testing-library/react';
 import React from 'react';
 import { StorageProvider, useStorage } from '../storage-context';
 import { GraphProvider, useGraph } from '../graph-context';
-import { asGraphId, asPropertyTypeId, asShapeId, SYSTEM_IDS } from '@canopy/graph';
+import { asGraphId, asNodeId, asPropertyTypeId, asShapeId, SYSTEM_IDS } from '@canopy/graph';
 import { executeStoredQuery, executeView } from '@canopy/queries';
 import type { NodeId, GraphId } from '@canopy/graph';
 import type { ReactNode } from 'react';
@@ -11,9 +11,9 @@ import { listAllowedNodeTypes } from '../../utils/node-types';
 import { listNamespaces } from '../../utils/schema';
 
 function useTestContext() {
-  const { eventLog, isLoading: isStorageLoading } = useStorage();
+  const { client, isLoading: isStorageLoading } = useStorage();
   const graphContext = useGraph();
-  return { storageReady: !isStorageLoading && eventLog !== null, ...graphContext };
+  return { storageReady: !isStorageLoading && client !== null, ...graphContext };
 }
 
 const wrapper = ({ children }: { children: ReactNode }): React.JSX.Element => (
@@ -407,5 +407,89 @@ describe('type-authoring bridge — context integration', () => {
     );
     expect(edgeType?.properties.get('sourceTypes')).toEqual([taskType.id]);
     expect(edgeType?.properties.get('targetTypes')).toEqual([taskType.id]);
+  });
+});
+
+describe('Journey 2 — atomic commitBatch and rollback preservation', () => {
+  it('commits multiple operations atomically and advances appliedCommitSeq', async () => {
+    const id = asGraphId('test-journey2-atomic-batch');
+    const result = await loadFreshGraph(id);
+
+    const beforeSeq = result.current.appliedCommitSeq;
+    const nodeA = asNodeId('user:node:batch-a');
+    const nodeB = asNodeId('user:node:batch-b');
+
+    await act(async () => {
+      const batchResult = await result.current.commitBatch([
+        {
+          kind: 'create-node',
+          entityId: nodeA,
+          shapeId: SYSTEM_IDS.TYPE_MARKDOWN,
+          properties: [{ key: 'content', valueJson: JSON.stringify('First') }],
+        },
+        {
+          kind: 'create-node',
+          entityId: nodeB,
+          shapeId: SYSTEM_IDS.TYPE_MARKDOWN,
+          properties: [{ key: 'content', valueJson: JSON.stringify('Second') }],
+        },
+      ]);
+      expect(batchResult.ok).toBe(true);
+    });
+
+    expect(result.current.appliedCommitSeq).toBeGreaterThan(beforeSeq);
+    expect(result.current.graph?.nodes.get(nodeA)?.properties.get('content')).toBe('First');
+    expect(result.current.graph?.nodes.get(nodeB)?.properties.get('content')).toBe('Second');
+  });
+
+  it('rolls back on CAS conflict without mutating local state and preserves raw input', async () => {
+    const id = asGraphId('test-journey2-rollback');
+    const result = await loadFreshGraph(id);
+
+    let createdId: NodeId | undefined;
+    await act(async () => {
+      const created = await result.current.createNode(SYSTEM_IDS.TYPE_MARKDOWN, {
+        content: 'stable-content',
+      });
+      if (created.ok) createdId = created.value;
+    });
+    expect(createdId).toBeDefined();
+    if (!createdId) return;
+    const targetId = createdId;
+
+    const rawUserDraftInput = 'unsaved-user-edit-preserved';
+    const beforeSeq = result.current.appliedCommitSeq;
+    const staleExpectedSeq = 999_999;
+
+    await act(async () => {
+      const conflictResult = await result.current.commitBatch(
+        [
+          {
+            kind: 'update-node-properties',
+            entityId: targetId,
+            properties: [{ key: 'content', valueJson: JSON.stringify(rawUserDraftInput) }],
+          },
+          {
+            kind: 'create-node',
+            entityId: asNodeId('user:node:should-not-exist'),
+            shapeId: SYSTEM_IDS.TYPE_MARKDOWN,
+            properties: [{ key: 'content', valueJson: JSON.stringify('rolled-back') }],
+          },
+        ],
+        {
+          mode: 'entity-cas',
+          expectedEntitySeq: [{ entityId: targetId, expectedSeq: staleExpectedSeq }],
+        },
+      );
+      expect(conflictResult.ok).toBe(false);
+    });
+
+    // Local projected state remains untouched and raw user input variable is preserved
+    expect(result.current.appliedCommitSeq).toBe(beforeSeq);
+    expect(result.current.graph?.nodes.get(targetId)?.properties.get('content')).toBe(
+      'stable-content',
+    );
+    expect(result.current.graph?.nodes.has(asNodeId('user:node:should-not-exist'))).toBe(false);
+    expect(rawUserDraftInput).toBe('unsaved-user-edit-preserved');
   });
 });

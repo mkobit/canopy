@@ -13,6 +13,7 @@ This directory exports the application's stateless UI components and provides th
   - [explorer](./explorer/README.md) — `GraphExplorerCanvas` and `InspectorPanel`.
   - [graph](./graph/README.md) — ReactFlow `InteractiveGraphView`, custom node/edge renderers, `NodeView`, `QuickEntryOverlay`, and ARIA/spatial navigation.
   - [layout](./layout/README.md) — `TopAppBar`, `SideNavBar`, `CommandPalette`, `NewNodeDialog`, and `WizardDialog`.
+  - [permissions](./permissions/README.md) — `PluginPermissionPrompt` for zero-trust foreign graph interactive plugin grants.
   - [properties](./properties/README.md) — `PropertyDisplay` and `PropertyInput`.
   - [renderers](./README.md) — `BlockRenderer`, `DocumentRenderer`, registry, HTML sanitization, caching, and Tier-1/Tier-2 WASM dispatch.
   - [schema](./schema/README.md) — Schema creation forms and `PropertyListEditor`.

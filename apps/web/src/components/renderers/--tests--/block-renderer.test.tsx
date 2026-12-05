@@ -2,8 +2,17 @@ import '../../../test/setup';
 import { afterEach, describe, it, expect } from 'bun:test';
 import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { BlockRenderer } from '../block-renderer';
-import { setRenderGrantForPlugin } from '../render-grants';
+import { BlockRenderer, clearResolveViewCacheForTest } from '../block-renderer';
+import { clearRenderGrantsForTest, setRenderGrantForPlugin } from '../render-grants';
+import {
+  createCanopyV0Client,
+  createCanopyV0InProcessHandlers,
+  createCanopyV0ServerRouter,
+  createGraphAccessContext,
+  createInProcessCanopyV0Transport,
+  type CanopyV0Client,
+} from '@canopy/graph-access';
+import { ok } from '@canopy/graph';
 import { clearTier1GuestsForTest, setTier1GuestForPlugin } from '../execute-wasm-render';
 import {
   createGraph,
@@ -38,6 +47,8 @@ const panickingGuest: WasmGuestPlugin = () => {
 afterEach(() => {
   cleanup();
   setRenderGrantForPlugin('plugin:missing-guest', undefined);
+  clearRenderGrantsForTest();
+  clearResolveViewCacheForTest();
   clearTier1GuestsForTest();
 });
 
@@ -886,5 +897,57 @@ describe('BlockRenderer', () => {
     expect(screen.getByTestId('generic-property-table-inspector')).not.toBeNull();
     expect(screen.queryByText('Open')).not.toBeNull();
     expect(screen.queryByText('Loose capture')).not.toBeNull();
+  });
+
+  it('resolves view via CanopyV0Client.views.resolveView, caches response, and shows cycle warning', async () => {
+    let graph = unwrap(createGraph(asGraphId('test-client-resolve-view'), 'Client Resolve View'));
+    const nodeId = asNodeId('user:node:client-resolved');
+    const targetNode: Node = {
+      id: nodeId,
+      shape: SYSTEM_IDS.TYPE_TEXT_BLOCK,
+      properties: new Map([['content', 'Client Resolved Text']]),
+      metadata: {
+        created: createInstant(),
+        modified: createInstant(),
+        modifiedBy: SYSTEM_DEVICE_ID,
+      },
+    };
+    graph = unwrap(addNode(graph, targetNode, { deviceId: SYSTEM_DEVICE_ID })).graph;
+
+    const handlers = createCanopyV0InProcessHandlers(createGraphAccessContext({ graph }));
+    const baseClient = createCanopyV0Client(
+      createInProcessCanopyV0Transport(createCanopyV0ServerRouter(handlers)),
+    );
+
+    const resolveCallsCell = { current: 0 };
+    const instrumentedClient: CanopyV0Client = {
+      ...baseClient,
+      views: {
+        ...baseClient.views,
+        resolveView: async (request, options) => {
+          resolveCallsCell.current += 1;
+          const resolveResult = await baseClient.views.resolveView(request, options);
+          if (!resolveResult.ok) return resolveResult;
+          return ok({
+            ...resolveResult.value,
+            cycleDetected: true,
+            leafRenderer: 'system:code',
+          });
+        },
+      },
+    };
+
+    const { rerender } = render(
+      <BlockRenderer node={targetNode} graph={graph} client={instrumentedClient} />,
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('view-cycle-warning')).not.toBeNull();
+    });
+    expect(resolveCallsCell.current).toBe(1);
+
+    // Rerendering with the same (graphId, appliedCommitSeq, targetKey, context) uses cache
+    rerender(<BlockRenderer node={targetNode} graph={graph} client={instrumentedClient} />);
+    expect(resolveCallsCell.current).toBe(1);
   });
 });

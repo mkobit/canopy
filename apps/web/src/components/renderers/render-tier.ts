@@ -27,8 +27,11 @@ const parseManifestCapabilities = (pluginNode: Node): readonly string[] => {
   return parsed.success ? parsed.data.capabilities : [];
 };
 
-export const resolveWasmRenderDispatch = (pluginNode: Node): WasmRenderDispatch => {
-  const grant = resolveRenderGrant(pluginNode);
+export const resolveWasmRenderDispatch = (
+  pluginNode: Node,
+  graphId?: string,
+): WasmRenderDispatch => {
+  const grant = resolveRenderGrant(pluginNode, graphId);
   // Gate on the host grant, not the manifest (decision 2).
   if (!grantsCapabilityExplicitly(grant, 'render:interactive')) {
     return { tier: 'tier1' };

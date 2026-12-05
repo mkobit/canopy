@@ -9,11 +9,11 @@ import type { NodeId } from '@canopy/graph';
 import type { ReactNode } from 'react';
 
 function useTestContext() {
-  const { eventLog, isLoading: isStorageLoading } = useStorage();
+  const { client, isLoading: isStorageLoading } = useStorage();
   const graphContext = useGraph();
   const pluginContext = usePlugin();
   return {
-    storageReady: !isStorageLoading && eventLog !== null,
+    storageReady: !isStorageLoading && client !== null,
     graphCtx: graphContext,
     pluginCtx: pluginContext,
   };

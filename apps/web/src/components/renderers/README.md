@@ -6,7 +6,7 @@ This directory implements the React block, document, and native fallback rendere
 
 ## Interface
 
-- `[block-renderer.tsx:BlockRendererProperties]`, `[block-renderer.tsx:renderUnavailableInteractiveRenderer]`, `[block-renderer.tsx:BlockRenderer]`
+- `[block-renderer.tsx:BlockRendererProperties]`, `[block-renderer.tsx:renderUnavailableInteractiveRenderer]`, `[block-renderer.tsx:clearResolveViewCacheForTest]`, `[block-renderer.tsx:BlockRenderer]`
 - `[code-block-renderer.tsx:CodeBlockRendererProperties]`, `[code-block-renderer.tsx:CodeBlockRenderer]`
 - `[document-renderer.tsx:DocumentRendererProperties]`, `[document-renderer.tsx:DocumentRenderer]`
 - `[generic-property-table-inspector.tsx:GenericPropertyTableInspectorProperties]`, `[generic-property-table-inspector.tsx:GenericPropertyTableInspector]`
@@ -20,14 +20,14 @@ This directory implements the React block, document, and native fallback rendere
 - `[execute-wasm-render.ts:SYSTEM_RENDER_GRANT]`, `[execute-wasm-render.ts:WasmRenderErrorKind]`, `[execute-wasm-render.ts:WasmRenderResult]`, `[execute-wasm-render.ts:Tier1GuestLoader]`, `[execute-wasm-render.ts:ExecuteWasmRenderOptions]`, `[execute-wasm-render.ts:setTier1GuestForPlugin]`, `[execute-wasm-render.ts:clearTier1GuestsForTest]`, `[execute-wasm-render.ts:resolveTier1GuestLoader]`, `[execute-wasm-render.ts:executeWasmRender]`
 - `[registry.ts:RegistryComponent]`, `[registry.ts:RENDERER_REGISTRY]`
 - `[render-cache.ts:RenderCacheKeyInput]`, `[render-cache.ts:hashContent]`, `[render-cache.ts:renderCacheKey]`, `[render-cache.ts:getCachedRender]`, `[render-cache.ts:setCachedRender]`, `[render-cache.ts:clearRenderCache]`
-- `[render-grants.ts:setRenderGrantForPlugin]`, `[render-grants.ts:resolveRenderGrant]`, `[render-grants.ts:resolveGuestId]`
+- `[render-grants.ts:RenderGrantDecision]`, `[render-grants.ts:setRenderGrantForPlugin]`, `[render-grants.ts:allowOnceForPlugin]`, `[render-grants.ts:allowAlwaysForGraph]`, `[render-grants.ts:denyForGraph]`, `[render-grants.ts:clearRenderGrantsForTest]`, `[render-grants.ts:getRenderGrantDecision]`, `[render-grants.ts:resolveRenderGrant]`, `[render-grants.ts:resolveGuestId]`, `[render-grants.ts:RenderGrantsProvider]`, `[render-grants.ts:useRenderGrants]`
 - `[render-tier.ts:WasmRenderDispatch]`, `[render-tier.ts:resolveWasmRenderDispatch]`
 - `[sanitize-html.ts:sanitizeStyleValue]`, `[sanitize-html.ts:sanitizeRenderedHtml]`
 - Subdirectory: [tier2](./tier2/README.md) — Tier-2 iframe `srcdoc` CSP/sandbox builder, nonce-authenticated `postMessage` bridge, live-frame slot budget, and Tauri IPC absence guard.
 
 ## Invariants
 
-- `[block-renderer.tsx:BlockRenderer]` Tracks visited `NodeId`s in a non-mutated `Set` for cycle protection and sorts `CHILD_OF` edges lexicographically by `'position'`.
+- `[block-renderer.tsx:BlockRenderer]` Tracks visited `NodeId`s in a non-mutated `Set` for cycle protection, sorts `CHILD_OF` edges lexicographically by `'position'`, resolves views asynchronously via `client.views.resolveView` with `AbortController` and `(graphId, appliedCommitSeq, targetKey, context)` caching when a `CanopyV0Client` is active (falling back to local synchronous resolution when `client` is `null`), renders a cycle warning banner when `cycleDetected` is `true`, and prompts via `PluginPermissionPrompt` when an ungranted plugin requests `render:interactive`.
 - `[block-renderer.tsx:resolveRenderer]` Dispatches `rendererKind === 'wasm'` via `resolveWasmRenderDispatch`; `status === 'inactive'` on `rendererNode` or `pluginNode` yields `'unavailable'` for Tier-2 and `'property-table'` for Tier-1/system renderers; missing views or definitions cascade to native fallbacks or `GenericPropertyTableInspector`.
 - `[sanitized-html-renderer.tsx:SanitizedHtmlRenderer]` Mounts `sanitizeRenderedHtml(html)` inside a `mode: 'closed'` `ShadowRoot` rather than host DOM.
 - `[sanitize-html.ts:BLOCKED_STYLE_PROPERTIES]` Strips `'position'`, `'z-index'`, and any CSS declaration matching `/url\s*\(/i`; `[sanitize-html.ts:sanitizeRenderedHtml]` runs DOMPurify with `SANITIZE_DOM: true` and `SANITIZE_NAMED_PROPS: true`.
@@ -37,7 +37,7 @@ This directory implements the React block, document, and native fallback rendere
 - `[render-grants.ts:resolveRenderGrant]` Defaults unregistered plugin node IDs to `SYSTEM_RENDER_GRANT` (`'render:raw-html'`); `[render-tier.ts:resolveWasmRenderDispatch]` requires explicit non-wildcard `'render:interactive'` in both host grant and intersected manifest capabilities plus a defined `workerGuestId` for Tier-2, failing closed with `'missing-guest'` otherwise.
 - `[tier2-rendered-block.tsx:Tier2Inner]` Serializes only `node.properties` (`contentToInput`), mounts the iframe with `TIER2_SANDBOX_TOKENS`, `TIER2_FRAME_ALLOW`, and `buildTier2FrameDocument(html, nonce)` only when ready, budgeted, and `!gaveUp` (3000 ms `FRAME_MOUNT_DEADLINE_MS`).
 
-## Side Effects
+## Side effects
 
 - `[execute-wasm-render-worker.ts:createRenderWorker]` Spawns module Web Workers (`../../plugin/runtime/render-worker.ts`), mutates `idleWorkers` and `requestSequence`, posts `'execute'`/`'host-result'` messages, terminates failed/timed-out workers, and invokes graph access bindings.
 - `[execute-wasm-render.ts:executeWasmRender]` Mutates `guestRegistryReference` via `setTier1GuestForPlugin`/`clearTier1GuestsForTest`, lazily imports `../../plugin/runtime/markdown-render-plugin`, and executes sandboxed guest plugins.
