@@ -99,10 +99,11 @@ describe('non-hermetic WASM capabilities and host bindings', () => {
         if (capability === 'fs:read' && resource === '/allowed/file.txt') {
           return ok({ decision: 'permit' });
         }
-        if (capability === 'clock:now') {
-          return ok({ decision: 'permit' });
-        }
-        return ok({ decision: 'forbid', reason: `Denied ${capability} on ${resource}` });
+        return ok(
+          capability === 'clock:now'
+            ? { decision: 'permit' }
+            : { decision: 'forbid', reason: `Denied ${capability} on ${resource}` },
+        );
       },
       filesystemHandler: {
         read: async ({ path }) => ok({ path, content: 'ok' }),

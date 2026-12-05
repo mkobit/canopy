@@ -32,7 +32,7 @@ import { createCanopyServer } from './server';
 import type { StorageBackendKind } from './storage';
 
 const parseBackend = (raw: string | undefined): StorageBackendKind =>
-  raw === 'file' || raw === 'sqlite' || raw === 'memory' ? raw : 'memory';
+  raw === 'file' || raw === 'sqlite' ? raw : 'memory';
 
 const runCli = async (): Promise<boolean> => {
   const port = process.env.PORT ? Number(process.env.PORT) : 3000;

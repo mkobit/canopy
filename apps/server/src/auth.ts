@@ -26,10 +26,7 @@ export type AuthorizationPort = (
 
 const matchesPattern = (pattern: string, value: string): boolean => {
   if (pattern === '*') return true;
-  if (pattern.endsWith('*')) {
-    return value.startsWith(pattern.slice(0, -1));
-  }
-  return pattern === value;
+  return pattern.endsWith('*') ? value.startsWith(pattern.slice(0, -1)) : pattern === value;
 };
 
 const matchesPrincipal = (rulePrincipal: string, principal: Principal): boolean => {
@@ -44,13 +41,10 @@ const matchesPrincipal = (rulePrincipal: string, principal: Principal): boolean 
 const matchesCondition = (
   ruleCondition: Readonly<Record<string, unknown>> | undefined,
   requestCondition: Readonly<Record<string, unknown>> | undefined,
-): boolean => {
-  if (ruleCondition === undefined) return true;
-  if (requestCondition === undefined) return false;
-  return Object.entries(ruleCondition).every(
-    ([key, expected]) => requestCondition[key] === expected,
-  );
-};
+): boolean =>
+  ruleCondition === undefined ||
+  (requestCondition !== undefined &&
+    Object.entries(ruleCondition).every(([key, expected]) => requestCondition[key] === expected));
 
 const ruleMatches = (
   rule: PolicyRule,

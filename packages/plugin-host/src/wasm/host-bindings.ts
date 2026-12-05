@@ -407,16 +407,15 @@ const invokeNonHermeticBinding = async <TInput>(
       requiredCapability,
     );
     if (!guardOutcome.ok) return guardOutcome;
-    if (options.remoteDispatch) {
-      return options.remoteDispatch(requiredCapability, guardOutcome.value, payloadJson);
-    }
-    return authorizeAndRunNonHermetic(
-      payloadJson,
-      requiredCapability,
-      options,
-      extractResource,
-      executor,
-    );
+    return options.remoteDispatch
+      ? options.remoteDispatch(requiredCapability, guardOutcome.value, payloadJson)
+      : authorizeAndRunNonHermetic(
+          payloadJson,
+          requiredCapability,
+          options,
+          extractResource,
+          executor,
+        );
   };
 
   const outcome = await runBinding().catch((error: unknown) =>
