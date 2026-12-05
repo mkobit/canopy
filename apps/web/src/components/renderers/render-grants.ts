@@ -207,8 +207,7 @@ export const resolveRenderGrant = (pluginNode: Node, graphId?: string): string =
   }
   const directOverride = overrides.get(pluginNode.id);
   if (directOverride !== undefined) return directOverride;
-  if (decisions.get(pluginNode.id) === 'denied') return '';
-  return SYSTEM_RENDER_GRANT;
+  return decisions.get(pluginNode.id) === 'denied' ? '' : SYSTEM_RENDER_GRANT;
 };
 
 // Resolves the render-worker guest id for a plugin node.
