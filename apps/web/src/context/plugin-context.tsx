@@ -11,19 +11,11 @@
 import React, { createContext, useContext, useState, useMemo } from 'react';
 import { z } from 'zod';
 import { useGraph } from './graph-context';
-import type { DraftSession, GraphEvent, PropertyValue } from '@canopy/graph';
-import {
-  asBatchId,
-  asDeviceId,
-  asEventId,
-  asInstant,
-  asNodeId,
-  asShapeId,
-  createDraftSession,
-  fromAsyncThrowable,
-  fromThrowable,
-  SYSTEM_IDS,
-} from '@canopy/graph';
+import { useStorage } from './storage-context';
+import { buildProvenance, encodePropertyMap } from './projection-helpers';
+import type { GraphId, PropertyValue } from '@canopy/graph';
+import { fromAsyncThrowable, fromThrowable, SYSTEM_IDS } from '@canopy/graph';
+import type { CanopyV0BatchOperation } from '@canopy/graph-access';
 import { DraftSessionHandle } from '../plugin/draft-session-shim';
 import type { DraftSessionHandle as WitDraftSessionHandle } from 'canopy:graph/draft-session';
 import * as mockPlugin from '../plugin/mock/guest';
@@ -134,8 +126,9 @@ interface WizardPluginModule {
 export interface ActiveWizardState {
   readonly pluginName: string;
   readonly commandId: string;
+  readonly graphId: GraphId;
+  readonly draftId: string;
   readonly stepSchema: FormSchema;
-  readonly draftSession: DraftSession;
   readonly wizardSessionInstance: WizardSessionInstance;
   readonly error: string | null;
 }
@@ -264,7 +257,8 @@ const toWitDraftHandle = (handle: Readonly<DraftSessionHandle>): WitDraftSession
   handle as unknown as WitDraftSessionHandle;
 
 export const PluginProvider: React.FC<{ readonly children: React.ReactNode }> = ({ children }) => {
-  const { graph, session: parentSession } = useGraph();
+  const { client, deviceId, principalId } = useStorage();
+  const { graph, refreshGraph } = useGraph();
   const [activeWizard, setActiveWizard] = useState<ActiveWizardState | null>(null);
 
   // Scan graph for plugins when the graph changes
@@ -319,8 +313,8 @@ export const PluginProvider: React.FC<{ readonly children: React.ReactNode }> = 
   const commands = useMemo(() => loadedPlugins.flatMap((p) => p.commands), [loadedPlugins]);
 
   const startWizard = async (commandId: string) => {
-    if (!parentSession) {
-      console.error('No active graph session to start draft session.');
+    if (!client || !graph) {
+      console.error('No active graph or client to start draft session.');
       return;
     }
 
@@ -343,9 +337,17 @@ export const PluginProvider: React.FC<{ readonly children: React.ReactNode }> = 
       return;
     }
 
+    const draftResult = await client.transactions.createDraft({
+      graphId: graph.id,
+      provenance: buildProvenance(principalId, deviceId),
+    });
+    if (!draftResult.ok) {
+      console.error('Failed to create draft session:', draftResult.error.message);
+      return;
+    }
+
     const startResult = fromThrowable(() => {
-      const draft = createDraftSession(parentSession);
-      const draftHandle = new DraftSessionHandle(draft, parentSession.graph().metadata.modifiedBy);
+      const draftHandle = new DraftSessionHandle(graph, draftResult.value.parentRevision);
 
       // Instantiate wizard session from plugin
       const wizardInstance = pluginModule.createWizardSession(toWitDraftHandle(draftHandle));
@@ -354,26 +356,31 @@ export const PluginProvider: React.FC<{ readonly children: React.ReactNode }> = 
       const schemaResult = wizardInstance.renderStepSchema();
       const stepSchema = unwrapStepValue(schemaResult);
 
-      return { draft, wizardInstance, stepSchema };
+      return { wizardInstance, stepSchema };
     });
 
     if (!startResult.ok) {
       console.error('Failed to start wizard session:', startResult.error);
+      void client.transactions.discardDraft({
+        graphId: graph.id,
+        draftId: draftResult.value.draftId,
+      });
       return;
     }
 
     setActiveWizard({
       pluginName: manifest.name,
       commandId,
+      graphId: graph.id,
+      draftId: draftResult.value.draftId,
       stepSchema: startResult.value.stepSchema,
-      draftSession: startResult.value.draft,
       wizardSessionInstance: startResult.value.wizardInstance,
       error: null,
     });
   };
 
   const submitWizardStep = async (inputs: ReadonlyMap<string, unknown>) => {
-    if (!activeWizard || !parentSession) return;
+    if (!activeWizard || !client) return;
 
     const submissionOutcome = await fromAsyncThrowable(async () => {
       // Map inputs to WIT format
@@ -387,53 +394,42 @@ export const PluginProvider: React.FC<{ readonly children: React.ReactNode }> = 
       const submissionResult = activeWizard.wizardSessionInstance.handleStepSubmission(witInputs);
       const stepResult = unwrapStepValue(submissionResult);
 
-      // Apply staged events to the draft session
+      // Stage operations on the server draft
       if (stepResult.eventsToStage && stepResult.eventsToStage.length > 0) {
-        const deviceId = parentSession.graph().metadata.modifiedBy;
-        const draftEvents: readonly GraphEvent[] = stepResult.eventsToStage.map((event_) => {
-          const timestampString = event_.val.timestamp || Temporal.Now.instant().toString();
-          const deviceIdString = event_.val.deviceId || deviceId;
-          const eventIdString = event_.val.eventId || crypto.randomUUID();
+        const operations: readonly CanopyV0BatchOperation[] = stepResult.eventsToStage.map(
+          (event_) => {
+            if (event_.tag === 'node-created') {
+              const properties = encodePropertyMap(entriesToPropertyMap(event_.val.properties));
+              const shapeId =
+                typeof event_.val.shapeId === 'string' && event_.val.shapeId.length > 0
+                  ? event_.val.shapeId
+                  : undefined;
+              return {
+                kind: 'create-node',
+                entityId: event_.val.id,
+                ...(shapeId !== undefined && { shapeId }),
+                properties,
+              };
+            } else if (event_.tag === 'node-properties-updated') {
+              const properties = encodePropertyMap(entriesToPropertyMap(event_.val.changes));
+              return {
+                kind: 'update-node-properties',
+                entityId: event_.val.id,
+                properties,
+              };
+            }
+            throw new Error(`Unsupported event tag: ${String(event_)}`);
+          },
+        );
 
-          if (event_.tag === 'node-created') {
-            const properties = entriesToPropertyMap(event_.val.properties);
-            const shapeId =
-              typeof event_.val.shapeId === 'string' && event_.val.shapeId.length > 0
-                ? asShapeId(event_.val.shapeId)
-                : undefined;
-            return {
-              type: 'NodeCreated',
-              eventId: asEventId(eventIdString),
-              id: asNodeId(event_.val.id),
-              ...(shapeId !== undefined && { shapeId }),
-              properties,
-              timestamp: asInstant(timestampString),
-              deviceId: asDeviceId(deviceIdString),
-              ...(typeof event_.val.batchId === 'string' && {
-                batchId: asBatchId(event_.val.batchId),
-              }),
-            };
-          } else if (event_.tag === 'node-properties-updated') {
-            const changes = entriesToPropertyMap(event_.val.changes);
-            return {
-              type: 'NodePropertiesUpdated',
-              eventId: asEventId(eventIdString),
-              id: asNodeId(event_.val.id),
-              changes,
-              timestamp: asInstant(timestampString),
-              deviceId: asDeviceId(deviceIdString),
-              ...(typeof event_.val.batchId === 'string' && {
-                batchId: asBatchId(event_.val.batchId),
-              }),
-            };
-          }
-          throw new Error(`Unsupported event tag: ${String(event_)}`);
+        const stageResult = await client.transactions.stageDraftOperations({
+          graphId: activeWizard.graphId,
+          draftId: activeWizard.draftId,
+          operations,
         });
-
-        const applyResult = activeWizard.draftSession.applyEvents(draftEvents);
-        if (!applyResult.ok) {
+        if (!stageResult.ok) {
           setActiveWizard((previous) =>
-            previous ? { ...previous, error: `Apply error: ${applyResult.error.type}` } : null,
+            previous ? { ...previous, error: `Stage error: ${stageResult.error.message}` } : null,
           );
           return;
         }
@@ -452,26 +448,25 @@ export const PluginProvider: React.FC<{ readonly children: React.ReactNode }> = 
             : null,
         );
       } else if (nextStep.tag === 'complete') {
-        // Commit draft session events to parent graph session
-        const currentRevResult = activeWizard.draftSession.getParentRevision();
-        if (!currentRevResult.ok) {
-          setActiveWizard((previous) =>
-            previous ? { ...previous, error: 'Could not resolve parent revision.' } : null,
-          );
-          return;
-        }
-
-        const commitResult = await activeWizard.draftSession.commit(currentRevResult.value);
+        const commitResult = await client.transactions.commitDraft({
+          graphId: activeWizard.graphId,
+          draftId: activeWizard.draftId,
+          provenance: buildProvenance(principalId, deviceId),
+        });
         if (!commitResult.ok) {
           setActiveWizard((previous) =>
-            previous ? { ...previous, error: `Commit error: ${commitResult.error.type}` } : null,
+            previous ? { ...previous, error: `Commit error: ${commitResult.error.message}` } : null,
           );
           return;
         }
 
+        await refreshGraph(commitResult.value.commitSeq);
         setActiveWizard(null);
       } else if (nextStep.tag === 'cancel') {
-        activeWizard.draftSession.discard();
+        await client.transactions.discardDraft({
+          graphId: activeWizard.graphId,
+          draftId: activeWizard.draftId,
+        });
         setActiveWizard(null);
       }
     });
@@ -486,7 +481,10 @@ export const PluginProvider: React.FC<{ readonly children: React.ReactNode }> = 
 
   const cancelWizard = () => {
     if (activeWizard) {
-      activeWizard.draftSession.discard();
+      void client?.transactions.discardDraft({
+        graphId: activeWizard.graphId,
+        draftId: activeWizard.draftId,
+      });
       setActiveWizard(null);
     }
   };

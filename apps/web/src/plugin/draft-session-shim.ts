@@ -1,37 +1,23 @@
-import type {
-  DraftSession,
-  GraphEvent,
-  Node,
-  PropertyValue as TsPropertyValue,
-} from '@canopy/graph';
-import { asBatchId, asEventId, asNodeId, asShapeId, asInstant, asDeviceId } from '@canopy/graph';
+import type { Graph, Node, PropertyValue as TsPropertyValue } from '@canopy/graph';
+import { asNodeId } from '@canopy/graph';
 
-// Mapping from WIT property value to TS property value
-export function mapWitValueToTs(value: any): TsPropertyValue {
-  if (value === null || value === undefined || typeof value !== 'object' || !('tag' in value)) {
-    return null;
-  }
-  switch (value.tag) {
-    case 'text':
-    case 'date-time':
-    case 'node-id':
-      return value.val;
-    case 'integer':
-      return Number(value.val);
-    case 'decimal':
-      return value.val;
-    case 'boolean':
-      return value.val;
-    case 'list-of-text':
-      return value.val;
-    case 'none':
-    default:
-      return null;
-  }
+export type WitShimPropertyValue =
+  | Readonly<{ tag: 'text'; val: string }>
+  | Readonly<{ tag: 'integer'; val: bigint }>
+  | Readonly<{ tag: 'decimal'; val: number }>
+  | Readonly<{ tag: 'boolean'; val: boolean }>
+  | Readonly<{ tag: 'date-time'; val: string }>
+  | Readonly<{ tag: 'node-id'; val: string }>
+  | Readonly<{ tag: 'list-of-text'; val: readonly string[] }>
+  | Readonly<{ tag: 'none' }>;
+
+export interface WitShimGraphNode {
+  readonly id: string;
+  readonly shapeId?: string;
+  readonly properties: readonly Readonly<{ name: string; value: WitShimPropertyValue }>[];
 }
 
-// Mapping from TS property value to WIT property value
-export function mapTsValueToWit(value: TsPropertyValue): any {
+export const mapTsValueToWit = (value: TsPropertyValue): WitShimPropertyValue => {
   if (value === null || value === undefined) {
     return { tag: 'none' };
   }
@@ -39,126 +25,66 @@ export function mapTsValueToWit(value: TsPropertyValue): any {
     return { tag: 'text', val: value };
   }
   if (typeof value === 'number') {
-    if (Number.isInteger(value)) {
-      return { tag: 'integer', val: BigInt(value) };
-    }
-    return { tag: 'decimal', val: value };
+    return Number.isInteger(value)
+      ? { tag: 'integer', val: BigInt(value) }
+      : { tag: 'decimal', val: value };
   }
   if (typeof value === 'boolean') {
     return { tag: 'boolean', val: value };
   }
   if (Array.isArray(value)) {
-    return { tag: 'list-of-text', val: value.filter((v): v is string => typeof v === 'string') };
+    return {
+      tag: 'list-of-text',
+      val: value.filter((item): item is string => typeof item === 'string'),
+    };
   }
   return { tag: 'none' };
-}
+};
 
-// Mapping from TS node to WIT GraphNode
-export function mapTsNodeToWit(node: Node): any {
-  const properties = [...node.properties.entries()].map(([name, value]) => ({
+export const mapTsNodeToWit = (node: Node): WitShimGraphNode => ({
+  id: node.id,
+  ...(node.shape !== undefined && { shapeId: node.shape }),
+  properties: [...node.properties.entries()].map(([name, value]) => ({
     name,
     value: mapTsValueToWit(value),
-  }));
-  return {
-    id: node.id,
-    ...(node.shape !== undefined && { shapeId: node.shape }),
-    properties,
-  };
-}
-
-// Mapping from WIT DraftEvent to TS GraphEvent
-export function mapWitEventToTs(witEvent: any, defaultDeviceId: string): GraphEvent {
-  const timestampStr = witEvent.val.timestamp || new Date().toISOString();
-  const deviceIdStr = witEvent.val.deviceId || defaultDeviceId;
-  const eventIdStr = witEvent.val.eventId || crypto.randomUUID();
-
-  if (witEvent.tag === 'node-created') {
-    const properties = new Map<string, TsPropertyValue>();
-    if (witEvent.val.properties) {
-      for (const entry of witEvent.val.properties) {
-        properties.set(entry.name, mapWitValueToTs(entry.value));
-      }
-    }
-    const shapeId =
-      typeof witEvent.val.shapeId === 'string' && witEvent.val.shapeId.length > 0
-        ? asShapeId(witEvent.val.shapeId)
-        : undefined;
-    return {
-      type: 'NodeCreated',
-      eventId: asEventId(eventIdStr),
-      id: asNodeId(witEvent.val.id),
-      ...(shapeId !== undefined && { shapeId }),
-      properties,
-      timestamp: asInstant(timestampStr),
-      deviceId: asDeviceId(deviceIdStr),
-      ...(typeof witEvent.val.batchId === 'string' && {
-        batchId: asBatchId(witEvent.val.batchId),
-      }),
-    };
-  } else if (witEvent.tag === 'node-properties-updated') {
-    const changes = new Map<string, TsPropertyValue>();
-    if (witEvent.val.changes) {
-      for (const entry of witEvent.val.changes) {
-        changes.set(entry.name, mapWitValueToTs(entry.value));
-      }
-    }
-    return {
-      type: 'NodePropertiesUpdated',
-      eventId: asEventId(eventIdStr),
-      id: asNodeId(witEvent.val.id),
-      changes,
-      timestamp: asInstant(timestampStr),
-      deviceId: asDeviceId(deviceIdStr),
-      ...(typeof witEvent.val.batchId === 'string' && {
-        batchId: asBatchId(witEvent.val.batchId),
-      }),
-    };
-  }
-  throw new Error(`Unsupported WIT event tag: ${witEvent.tag}`);
-}
+  })),
+});
 
 export class DraftSessionHandle {
-  private readonly draftSession: DraftSession;
-  private readonly deviceId: string;
+  private readonly graph: Graph;
+  private readonly parentRevision: string;
 
-  constructor(draftSession: DraftSession, deviceId: string) {
-    this.draftSession = draftSession;
-    this.deviceId = deviceId;
-  }
-
-  public applyEvents(events: readonly any[]): void {
-    const mappedEvents = events.map((e) => mapWitEventToTs(e, this.deviceId));
-    const result = this.draftSession.applyEvents(mappedEvents);
-    if (!result.ok) {
-      throw new Error(result.error.type);
-    }
+  constructor(graph: Graph, parentRevision?: string) {
+    this.graph = graph;
+    this.parentRevision = parentRevision ?? graph.revision;
   }
 
   public getParentRevision(): string {
-    const result = this.draftSession.getParentRevision();
-    if (!result.ok) {
-      throw new Error(result.error.type);
-    }
-    return result.value;
+    return this.parentRevision;
   }
 
-  public getNode(id: string): any {
-    const result = this.draftSession.getNode(asNodeId(id));
-    if (!result.ok) {
-      throw new Error(result.error.type);
-    }
-    return mapTsNodeToWit(result.value);
+  public getNode(id: string): WitShimGraphNode | undefined {
+    const node = this.graph.nodes.get(asNodeId(id));
+    return node ? mapTsNodeToWit(node) : undefined;
   }
 
-  public queryNodes(queryString: string): readonly any[] {
-    const result = this.draftSession.queryNodes(queryString);
-    if (!result.ok) {
-      throw new Error(result.error.type);
-    }
-    return result.value.map((n) => mapTsNodeToWit(n));
+  public queryNodes(queryString: string): readonly WitShimGraphNode[] {
+    const normalized = queryString.trim().toLowerCase();
+    const allNodes = [...this.graph.nodes.values()];
+    const matched =
+      normalized.length === 0
+        ? allNodes
+        : allNodes.filter((node) => {
+            if (node.id.toLowerCase().includes(normalized)) return true;
+            if (node.shape?.toLowerCase().includes(normalized)) return true;
+            return [...node.properties.values()].some(
+              (value) => typeof value === 'string' && value.toLowerCase().includes(normalized),
+            );
+          });
+    return matched.map(mapTsNodeToWit);
   }
 
   public [Symbol.dispose](): void {
-    this.draftSession.discard();
+    // Read-only projection handle; draft lifecycle is managed on the server via CanopyV0Client.
   }
 }

@@ -18,7 +18,7 @@ These entry files bootstrap the Canopy web application by declaring Vite demo-se
 
 ## Invariants
 
-- `[app.tsx:App]` Context providers nest in fixed order: `StorageProvider` > `GraphProvider` > `PluginProvider` > `BrowserRouter`.
+- `[app.tsx:App]` Context providers nest in fixed order: `StorageProvider` > `RenderGrantsProvider` > `GraphProvider` > `PluginProvider` > `BrowserRouter`.
 - `[app.tsx:App]` Route tree nests `HomePage`, `SearchPage` (`/search`), and `GraphPage` (`/graph/:graphId`) under `Layout` (`/`), with `GraphPage` nesting `NodePage`, `ViewPage`, `SchemaPage`, `SchemaNamespacePage`, and index `SearchPage`.
 - `[main.tsx:createRoot]` Assumes `#root` element exists in `document` and renders `App` inside `React.StrictMode`.
 - `[vite-env.d.ts:ImportMetaEnv]` Environment properties on `ImportMetaEnv` and `ImportMeta.env` are `readonly`.
