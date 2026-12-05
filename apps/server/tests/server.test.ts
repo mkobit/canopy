@@ -1,5 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
-import { GlobalRegistrator } from '@happy-dom/global-registrator';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -11,18 +10,6 @@ import { createCanopyServer, SYSGRAPH_ID } from '../src';
 
 const temporaryDirectories: string[] = [];
 const servers: CanopyServer[] = [];
-
-beforeAll(() => {
-  if (GlobalRegistrator.isRegistered) {
-    GlobalRegistrator.unregister();
-  }
-});
-
-afterAll(() => {
-  if (!GlobalRegistrator.isRegistered) {
-    GlobalRegistrator.register();
-  }
-});
 
 const createTemporaryDirectory = (): string => {
   const directory = mkdtempSync(path.join(tmpdir(), 'canopy-server-test-'));
