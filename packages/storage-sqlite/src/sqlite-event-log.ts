@@ -34,8 +34,22 @@ const serializeEvent = (event: GraphEvent): unknown => {
       return event;
     }
     case 'WorkflowStarted':
-    case 'WorkflowCompleted': {
+    case 'WorkflowCompleted':
+    case 'ShapeMigrationRegistered': {
       return event;
+    }
+    case 'ShapeMigrationSwapped': {
+      return {
+        ...event,
+        migratedNodes: event.migratedNodes.map((patch) => ({
+          ...patch,
+          properties: Object.fromEntries(patch.properties),
+        })),
+        migratedEdges: event.migratedEdges.map((patch) => ({
+          ...patch,
+          properties: Object.fromEntries(patch.properties),
+        })),
+      };
     }
   }
 };

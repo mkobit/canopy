@@ -10,6 +10,8 @@ import {
   createEventId,
   createGraphSession,
   createInstant,
+  err,
+  ok,
   type GraphEvent,
 } from '@canopy/graph';
 import { createInMemoryEventStore } from '@canopy/storage';
@@ -1102,5 +1104,183 @@ describe('TypeSpec canopy.v0 server router and client SDK', () => {
     if (abortedRead.ok) return;
     expect(abortedRead.error.category).toBe('CONCURRENCY_CONFLICT');
     expect(abortedRead.error.message).toContain('Aborted waiting for commitSeq 99');
+  });
+
+  test('executes background Blue-Green shadow shape migration, serializes ShapeMigrationSwapped in streams, and aborts invalid transforms', async () => {
+    const store = createInMemoryEventStore();
+    const graphId = asGraphId('00000000-0000-7000-8000-000000000202');
+    const deviceId = asDeviceId('00000000-0000-4000-8000-0000000000a1');
+    const session = createGraphSession(store, graphId, deviceId);
+    await session.load();
+
+    const context = createGraphAccessContext({
+      graph: session.graph(),
+      session,
+      eventLogStore: store,
+    });
+    const handlers = createCanopyV0InProcessHandlers(context, {
+      resolveMigrationTransform: (transformWasmReference) => {
+        if (transformWasmReference === 'wasm:task-v1-to-v2') {
+          return ok((entity) =>
+            ok({
+              ...entity,
+              properties: new Map([
+                ['summary', `migrated:${String(entity.properties.get('title') ?? '')}`],
+              ]),
+            }),
+          );
+        }
+        return err(`Unknown transform reference: ${transformWasmReference}`);
+      },
+    });
+    const client = createCanopyV0Client(
+      createInProcessCanopyV0Transport(createCanopyV0ServerRouter(handlers)),
+    );
+
+    const v1Shape = asShapeId('shape:task@1');
+    const v2Shape = asShapeId('shape:task@2');
+    const createShapesAndNode = await client.transactions.commitTransaction({
+      graphId,
+      provenance,
+      precondition: { mode: 'unconditional' },
+      operations: [
+        {
+          kind: 'create-node',
+          entityId: v1Shape,
+          shapeId: SYSTEM_IDS.SHAPE,
+          properties: [
+            { key: 'name', valueJson: JSON.stringify(v1Shape) },
+            { key: 'namespace', valueJson: JSON.stringify('user') },
+            { key: 'entityKind', valueJson: JSON.stringify('node') },
+            { key: 'closed', valueJson: JSON.stringify(false) },
+            {
+              key: 'properties',
+              valueJson: JSON.stringify(
+                JSON.stringify([
+                  {
+                    kind: 'inline',
+                    definition: {
+                      id: 'prop:task@1:title',
+                      name: 'title',
+                      valueKind: 'text',
+                      required: true,
+                      cardinality: 'one',
+                    },
+                  },
+                ]),
+              ),
+            },
+          ],
+        },
+        {
+          kind: 'create-node',
+          entityId: v2Shape,
+          shapeId: SYSTEM_IDS.SHAPE,
+          properties: [
+            { key: 'name', valueJson: JSON.stringify(v2Shape) },
+            { key: 'namespace', valueJson: JSON.stringify('user') },
+            { key: 'entityKind', valueJson: JSON.stringify('node') },
+            { key: 'closed', valueJson: JSON.stringify(false) },
+            {
+              key: 'properties',
+              valueJson: JSON.stringify(
+                JSON.stringify([
+                  {
+                    kind: 'inline',
+                    definition: {
+                      id: 'prop:task@2:summary',
+                      name: 'summary',
+                      valueKind: 'text',
+                      required: true,
+                      cardinality: 'one',
+                    },
+                  },
+                ]),
+              ),
+            },
+          ],
+        },
+        {
+          kind: 'create-node',
+          entityId: 'task-node-1',
+          shapeId: v1Shape,
+          properties: [{ key: 'title', valueJson: JSON.stringify('First') }],
+        },
+      ],
+    });
+    expect(createShapesAndNode.ok).toBe(true);
+
+    const registerResult = await client.bundles.registerShapeMigration({
+      graphId,
+      migrationId: 'mig-success',
+      fromShapeId: v1Shape,
+      toShapeId: v2Shape,
+      transformWasmRef: 'wasm:task-v1-to-v2',
+      provenance,
+    });
+    expect(registerResult.ok).toBe(true);
+
+    // Wait briefly for background shadow runner to complete swap
+    await Bun.sleep(50);
+
+    const schemaAfter = await client.bundles.getSchema({ graphId });
+    expect(schemaAfter.ok).toBe(true);
+    if (schemaAfter.ok) {
+      const mig = schemaAfter.value.migrations.find((m) => m.migrationId === 'mig-success');
+      expect(mig?.status).toBe('swapped');
+    }
+
+    const queriedV2 = await client.queries.queryNodes({
+      graphId,
+      shapeId: v2Shape,
+    });
+    expect(queriedV2.ok).toBe(true);
+    if (queriedV2.ok) {
+      expect(queriedV2.value.nodes.some((n) => n.nodeId === 'task-node-1')).toBe(true);
+      const migratedNode = queriedV2.value.nodes.find((n) => n.nodeId === 'task-node-1');
+      expect(migratedNode?.properties.find((p) => p.key === 'summary')?.valueJson).toBe(
+        JSON.stringify('migrated:First'),
+      );
+    }
+
+    // Verify Streams.replayEvents serializes ShapeMigrationSwapped.migratedNodes properties cleanly
+    const replay = await client.streams.replayEvents({ graphId, afterCommitSeq: 0 });
+    expect(replay.ok).toBe(true);
+    if (replay.ok) {
+      const swappedEnvelope = replay.value.envelopes.find((envelope) => {
+        if (envelope.kind !== 'event' || envelope.eventJson === undefined) return false;
+        const parsed = JSON.parse(envelope.eventJson) as { type?: string };
+        return parsed.type === 'ShapeMigrationSwapped';
+      });
+      expect(swappedEnvelope).toBeDefined();
+      if (
+        swappedEnvelope &&
+        swappedEnvelope.kind === 'event' &&
+        swappedEnvelope.eventJson !== undefined
+      ) {
+        const parsed = JSON.parse(swappedEnvelope.eventJson) as {
+          migratedNodes: { id: string; properties: Record<string, unknown> }[];
+        };
+        expect(parsed.migratedNodes[0]?.properties.summary).toBe('migrated:First');
+      }
+    }
+
+    // Failing transform ref aborts cleanly
+    const badReg = await client.bundles.registerShapeMigration({
+      graphId,
+      migrationId: 'mig-abort',
+      fromShapeId: v2Shape,
+      toShapeId: v1Shape,
+      transformWasmRef: 'wasm:missing',
+      provenance,
+    });
+    expect(badReg.ok).toBe(true);
+    await Bun.sleep(50);
+
+    const schemaAborted = await client.bundles.getSchema({ graphId });
+    expect(schemaAborted.ok).toBe(true);
+    if (!schemaAborted.ok) return;
+    const aborted = schemaAborted.value.migrations.find((m) => m.migrationId === 'mig-abort');
+    expect(aborted?.status).toBe('aborted');
   });
 });

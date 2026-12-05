@@ -1,11 +1,12 @@
 import type { Graph } from './graph';
-import type { GraphEvent } from './events';
+import type { GraphEvent, ShapeMigrationSwapped } from './events';
 import type {
   GraphId,
   DeviceId,
   BatchId,
   NodeId,
   EdgeId,
+  EventId,
   CommitSeq,
   PrincipalId,
   ActorId,
@@ -95,6 +96,16 @@ export type ReadConsistencyError =
   | Readonly<{ kind: 'resource-exhausted'; message: string }>
   | Readonly<{ kind: 'storage'; message: string; cause: Error }>;
 
+export interface ShadowSessionSnapshot {
+  readonly graph: Graph;
+  readonly mergeState: MergeState;
+  readonly headCommitSeq: CommitSeq;
+  readonly lastAppliedEventId: EventId | undefined;
+}
+
+export type SwappedMigrationEventInput = Omit<ShapeMigrationSwapped, 'cutoverSeq'> &
+  Readonly<{ cutoverSeq?: CommitSeq | undefined }>;
+
 export type GraphSession = Readonly<{
   load: () => Promise<Result<Graph, Error>>;
   commit: (
@@ -104,6 +115,14 @@ export type GraphSession = Readonly<{
   graph: () => Graph;
   headCommitSeq: () => CommitSeq;
   entitySeqs: () => ReadonlyMap<NodeId | EdgeId, CommitSeq>;
+  snapshotForShadow: () => ShadowSessionSnapshot;
+  swapShadowProjection: (
+    expectedHeadSeq: CommitSeq,
+    greenGraph: Graph,
+    greenMergeState: MergeState,
+    swappedEvent: SwappedMigrationEventInput,
+    options?: CommitOptions,
+  ) => Promise<Result<CommitSuccess, CommitError>>;
   readGraph: (
     consistency?: ReadConsistency,
   ) => Promise<Result<ReadGraphResult, ReadConsistencyError>>;
@@ -442,6 +461,7 @@ interface SessionRuntimeContext {
   readonly mergeStateCell: { current: MergeState };
   readonly currentGraphCell: { current: Graph };
   readonly loadedCell: { current: boolean };
+  readonly lastAppliedEventIdCell: { current: EventId | undefined };
   readonly subscribersCell: { current: ReadonlySet<GraphChangeSubscription> };
 }
 
@@ -503,6 +523,10 @@ async function executeSessionCommit(
   mergeStateCell.current = merged.state;
   currentGraphCell.current = merged.graph;
   loadedCell.current = true;
+  const lastStamped = stamped.at(-1);
+  if (lastStamped !== undefined) {
+    context.lastAppliedEventIdCell.current = lastStamped.eventId;
+  }
   resolveReady(merged.graph, merged.state.headCommitSeq);
   if (merged.applied.length > 0) {
     dispatchChangeHandlers([...subscribersCell.current], merged.graph, { applied: merged.applied });
@@ -515,6 +539,101 @@ async function executeSessionCommit(
     hlcTimestamp,
     events: stamped,
     warnings: validation.value,
+  });
+}
+
+interface SwapShadowInput {
+  readonly expectedHeadSeq: CommitSeq;
+  readonly greenGraph: Graph;
+  readonly greenMergeState: MergeState;
+  readonly swappedEvent: SwappedMigrationEventInput;
+  readonly commitOptions?: CommitOptions | undefined;
+}
+
+async function executeSwapShadowProjection(
+  context: SessionRuntimeContext,
+  resolveReady: (graph: Graph, headCommitSeq: CommitSeq) => boolean,
+  input: SwapShadowInput,
+): Promise<Result<CommitSuccess, CommitError>> {
+  const { expectedHeadSeq, greenGraph, greenMergeState, swappedEvent, commitOptions } = input;
+  const { mergeStateCell, currentGraphCell, loadedCell, lastAppliedEventIdCell, subscribersCell } =
+    context;
+  const actualSeq = mergeStateCell.current.headCommitSeq;
+  if (actualSeq !== expectedHeadSeq) {
+    return error({
+      kind: 'concurrency-conflict',
+      message: `Shadow swap CAS mismatch: expected commitSeq ${expectedHeadSeq}, actual ${actualSeq}`,
+      expectedSeq: expectedHeadSeq,
+      actualSeq,
+    });
+  }
+
+  const preconditionCheck = checkWritePrecondition(
+    commitOptions?.precondition,
+    actualSeq,
+    mergeStateCell.current.entitySeqs,
+  );
+  if (!preconditionCheck.ok) return preconditionCheck;
+
+  const hlcResult = advanceClockForCommit(context.clock, commitOptions?.provenance?.hlcTimestamp);
+  if (!hlcResult.ok) return hlcResult;
+  const hlcTimestamp = hlcResult.value;
+
+  const cutoverSeq = asCommitSeq(expectedHeadSeq + 1);
+  const candidateEvent: ShapeMigrationSwapped = {
+    ...swappedEvent,
+    cutoverSeq,
+  };
+  const batchIdResult = resolveCommitBatchId([candidateEvent]);
+  if (!batchIdResult.ok) return batchIdResult;
+  const batchId = batchIdResult.value;
+
+  const [stamped] = stampEventsForCommit(
+    [candidateEvent],
+    context.defaults,
+    commitOptions?.provenance,
+    batchId,
+    cutoverSeq,
+    hlcTimestamp,
+  );
+  const stampedSwappedEvent = stamped as ShapeMigrationSwapped;
+
+  const appendResult = await context.eventLog.appendEvents(context.graphId, [stampedSwappedEvent]);
+  if (!appendResult.ok) {
+    return error({
+      kind: 'storage',
+      message: appendResult.error.message,
+      cause: appendResult.error,
+    });
+  }
+
+  const nextEntitySeqs = new Map([
+    ...greenMergeState.entitySeqs,
+    ...stampedSwappedEvent.migratedNodes.map((patch) => [patch.id, cutoverSeq] as const),
+    ...stampedSwappedEvent.migratedEdges.map((patch) => [patch.id, cutoverSeq] as const),
+  ]);
+  const nextMergeState: MergeState = {
+    ...greenMergeState,
+    headCommitSeq: cutoverSeq,
+    entitySeqs: nextEntitySeqs,
+  };
+
+  mergeStateCell.current = nextMergeState;
+  currentGraphCell.current = greenGraph;
+  loadedCell.current = true;
+  lastAppliedEventIdCell.current = stampedSwappedEvent.eventId;
+  resolveReady(greenGraph, cutoverSeq);
+  dispatchChangeHandlers([...subscribersCell.current], greenGraph, {
+    applied: [stampedSwappedEvent],
+  });
+
+  return ok({
+    graph: greenGraph,
+    batchId,
+    commitSeq: cutoverSeq,
+    hlcTimestamp,
+    events: [stampedSwappedEvent],
+    warnings: [],
   });
 }
 
@@ -559,6 +678,23 @@ async function executeSessionRead(
   });
 }
 
+async function executeSessionLoad(
+  context: SessionRuntimeContext,
+  resolveReady: (graph: Graph, headCommitSeq: CommitSeq) => boolean,
+): Promise<Result<Graph, Error>> {
+  const initial = createGraph(context.graphId, SESSION_GRAPH_NAME);
+  if (!initial.ok) return initial;
+  const eventsResult = await context.eventLog.getEvents(context.graphId);
+  if (!eventsResult.ok) return eventsResult;
+  const merged = mergeEvents(createMergeState(), initial.value, eventsResult.value);
+  context.mergeStateCell.current = merged.state;
+  context.currentGraphCell.current = merged.graph;
+  context.loadedCell.current = true;
+  context.lastAppliedEventIdCell.current = eventsResult.value.at(-1)?.eventId;
+  resolveReady(merged.graph, merged.state.headCommitSeq);
+  return ok(merged.graph);
+}
+
 /**
 The single write path for a graph: op events flow through
 CAS check -> provenance + HLC + commitSeq stamping -> validate -> EventLogStore append ->
@@ -578,6 +714,7 @@ export function createGraphSession(
   const mergeStateCell = { current: createMergeState() as MergeState };
   const currentGraphCell = { current: unwrap(createGraph(graphId, SESSION_GRAPH_NAME)) as Graph };
   const loadedCell = { current: false };
+  const lastAppliedEventIdCell = { current: undefined as EventId | undefined };
   const subscribersCell = {
     current: new Set<GraphChangeSubscription>() as ReadonlySet<GraphChangeSubscription>,
   };
@@ -599,21 +736,11 @@ export function createGraphSession(
     mergeStateCell,
     currentGraphCell,
     loadedCell,
+    lastAppliedEventIdCell,
     subscribersCell,
   };
 
-  const loadInternal = async (): Promise<Result<Graph, Error>> => {
-    const initial = createGraph(graphId, SESSION_GRAPH_NAME);
-    if (!initial.ok) return initial;
-    const eventsResult = await eventLog.getEvents(graphId);
-    if (!eventsResult.ok) return eventsResult;
-    const merged = mergeEvents(createMergeState(), initial.value, eventsResult.value);
-    mergeStateCell.current = merged.state;
-    currentGraphCell.current = merged.graph;
-    loadedCell.current = true;
-    waiters.resolveReady(merged.graph, merged.state.headCommitSeq);
-    return ok(merged.graph);
-  };
+  const loadInternal = () => executeSessionLoad(runtimeContext, waiters.resolveReady);
 
   const load = (): Promise<Result<Graph, Error>> => enqueue(loadInternal);
   const fenceLinearizable = (): Promise<Result<Graph, Error>> =>
@@ -640,6 +767,28 @@ export function createGraphSession(
     graph: () => currentGraphCell.current,
     headCommitSeq: () => mergeStateCell.current.headCommitSeq,
     entitySeqs: () => mergeStateCell.current.entitySeqs,
+    snapshotForShadow: () => ({
+      graph: currentGraphCell.current,
+      mergeState: mergeStateCell.current,
+      headCommitSeq: mergeStateCell.current.headCommitSeq,
+      lastAppliedEventId: lastAppliedEventIdCell.current,
+    }),
+    swapShadowProjection: (
+      expectedHeadSeq,
+      greenGraph,
+      greenMergeState,
+      swappedEvent,
+      commitOptions,
+    ) =>
+      enqueue(() =>
+        executeSwapShadowProjection(runtimeContext, waiters.resolveReady, {
+          expectedHeadSeq,
+          greenGraph,
+          greenMergeState,
+          swappedEvent,
+          commitOptions,
+        }),
+      ),
     readGraph: (consistency) =>
       executeSessionRead(runtimeContext, waiters.waitForSeq, load, fenceLinearizable, consistency),
     subscribe,

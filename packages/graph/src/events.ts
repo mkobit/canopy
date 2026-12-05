@@ -22,7 +22,9 @@ export type GraphEvent =
   | EdgePropertiesUpdated
   | EdgeDeleted
   | WorkflowStarted
-  | WorkflowCompleted;
+  | WorkflowCompleted
+  | ShapeMigrationRegistered
+  | ShapeMigrationSwapped;
 
 export interface GraphEventMetadata {
   readonly eventId: EventId;
@@ -89,6 +91,35 @@ export interface EdgeDeleted extends GraphEventMetadata {
   readonly type: 'EdgeDeleted';
   readonly id: EdgeId;
   readonly migrationId?: string | undefined;
+}
+
+export interface ShapeMigrationRegistered extends GraphEventMetadata {
+  readonly type: 'ShapeMigrationRegistered';
+  readonly migrationId: string;
+  readonly fromShapeId: ShapeId;
+  readonly toShapeId: ShapeId;
+  readonly transformWasmRef: string;
+}
+
+export interface MigratedNodePatch {
+  readonly id: NodeId;
+  readonly properties: PropertyMap;
+}
+
+export interface MigratedEdgePatch {
+  readonly id: EdgeId;
+  readonly properties: PropertyMap;
+}
+
+export interface ShapeMigrationSwapped extends GraphEventMetadata {
+  readonly type: 'ShapeMigrationSwapped';
+  readonly migrationId: string;
+  readonly fromShapeId: ShapeId;
+  readonly toShapeId: ShapeId;
+  readonly transformWasmRef: string;
+  readonly cutoverSeq: CommitSeq;
+  readonly migratedNodes: readonly MigratedNodePatch[];
+  readonly migratedEdges: readonly MigratedEdgePatch[];
 }
 
 export interface GraphResult<T> {

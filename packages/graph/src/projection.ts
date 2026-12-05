@@ -1,10 +1,10 @@
 import type { Graph } from './graph';
-import type { GraphEvent } from './events';
+import type { GraphEvent, ShapeMigrationSwapped } from './events';
 import type { Node } from './node';
 import type { Edge } from './edge';
 import type { Result } from './result';
 import type { Instant, TemporalMetadata } from './temporal';
-import type { DeviceId } from './identifiers';
+import type { DeviceId, EdgeId, NodeId } from './identifiers';
 import type { HlcTimestamp } from './hlc';
 import { compareHlcTimestamp, synthesizeLegacyHlc } from './hlc';
 import { ok, err as error, fromThrowable, unwrap } from './result';
@@ -61,6 +61,50 @@ function advanceMetadata(current: TemporalMetadata, event: GraphEvent): Temporal
     modified: event.timestamp,
     modifiedBy: event.deviceId,
     ...(event.hlcTimestamp !== undefined && { hlcTimestamp: event.hlcTimestamp }),
+  };
+}
+
+function applyShapeMigrationSwapped(graph: Graph, event: ShapeMigrationSwapped): Graph {
+  const updatedNodeEntries = event.migratedNodes.flatMap(
+    (patch): readonly (readonly [NodeId, Node])[] => {
+      const existing = graph.nodes.get(patch.id);
+      if (existing === undefined) return [];
+      return [
+        [
+          patch.id,
+          {
+            ...existing,
+            shape: event.toShapeId,
+            properties: patch.properties,
+            metadata: advanceMetadata(existing.metadata, event),
+          },
+        ],
+      ];
+    },
+  );
+  const updatedEdgeEntries = event.migratedEdges.flatMap(
+    (patch): readonly (readonly [EdgeId, Edge])[] => {
+      const existing = graph.edges.get(patch.id);
+      if (existing === undefined) return [];
+      return [
+        [
+          patch.id,
+          {
+            ...existing,
+            shape: event.toShapeId,
+            properties: patch.properties,
+            metadata: advanceMetadata(existing.metadata, event),
+          },
+        ],
+      ];
+    },
+  );
+  return {
+    ...graph,
+    nodes: new Map([...graph.nodes, ...updatedNodeEntries]),
+    edges: new Map([...graph.edges, ...updatedEdgeEntries]),
+    revision: accumulateRevision(graph.revision, event.eventId),
+    metadata: advanceMetadata(graph.metadata, event),
   };
 }
 
@@ -267,6 +311,16 @@ export function applyEvent(graph: Graph, event: GraphEvent): Result<Graph, Error
           case 'WorkflowCompleted': {
             return ok(graph);
           }
+          case 'ShapeMigrationRegistered': {
+            return ok({
+              ...graph,
+              revision: accumulateRevision(graph.revision, event.eventId),
+              metadata: advanceMetadata(graph.metadata, event),
+            });
+          }
+          case 'ShapeMigrationSwapped': {
+            return ok(applyShapeMigrationSwapped(graph, event));
+          }
           default: {
             const unknownEvent = event as Readonly<{ type?: unknown }>;
             return error(new Error(`Unknown event type: ${String(unknownEvent.type)}`));
@@ -315,7 +369,9 @@ function causalRank(event: GraphEvent): number {
     case 'NodePropertiesUpdated':
     case 'EdgePropertiesUpdated':
     case 'WorkflowStarted':
-    case 'WorkflowCompleted': {
+    case 'WorkflowCompleted':
+    case 'ShapeMigrationRegistered':
+    case 'ShapeMigrationSwapped': {
       return 2;
     }
     case 'EdgeDeleted': {

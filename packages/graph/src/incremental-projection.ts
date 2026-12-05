@@ -14,14 +14,14 @@ import { asCommitSeq, createBatchId, ZERO_COMMIT_SEQ } from './factories';
 import { incrementalUpdateIndexes } from './indexes';
 import { accumulateRevision } from './revision';
 
-interface PropertyWriterStamp {
+export interface PropertyWriterStamp {
   readonly eventId: EventId;
   readonly timestamp: Instant;
   readonly deviceId: DeviceId;
   readonly hlcTimestamp?: HlcTimestamp | undefined;
 }
 
-function writerStampFromEvent(event: GraphEvent): PropertyWriterStamp {
+export function writerStampFromEvent(event: GraphEvent): PropertyWriterStamp {
   return {
     eventId: event.eventId,
     timestamp: event.timestamp,
@@ -56,7 +56,7 @@ tombstoned. Display metadata (modified/modifiedBy/hlcTimestamp) lives on the Nod
 itself in the graph and is kept in sync via the same lwwWins comparator
 canonical projection uses, so it converges to the identical value.
 */
-interface EntityMergeMeta {
+export interface EntityMergeMeta {
   readonly exists: boolean;
   readonly tombstoned: boolean;
   readonly propertyWriters: ReadonlyMap<string, PropertyWriterStamp>;
@@ -186,8 +186,15 @@ function dependencyKeysFor(event: GraphEvent): readonly string[] {
       return [`edge:${event.id}`];
     }
     case 'WorkflowStarted':
-    case 'WorkflowCompleted': {
+    case 'WorkflowCompleted':
+    case 'ShapeMigrationRegistered': {
       return [];
+    }
+    case 'ShapeMigrationSwapped': {
+      return [
+        ...event.migratedNodes.map((patch) => `node:${patch.id}`),
+        ...event.migratedEdges.map((patch) => `edge:${patch.id}`),
+      ];
     }
     default: {
       return [];
@@ -451,6 +458,50 @@ function computeEdgeDeleted(
   return !meta || !meta.exists || meta.tombstoned ? undefined : { ...meta, tombstoned: true };
 }
 
+function computeMigratedEntityMetadata(
+  current: Node['metadata'],
+  event: GraphEvent,
+): Node['metadata'] {
+  const isTouchWins = lwwWins(
+    {
+      timestamp: event.timestamp,
+      deviceId: event.deviceId,
+      hlcTimestamp: event.hlcTimestamp,
+    },
+    {
+      timestamp: current.modified,
+      deviceId: current.modifiedBy,
+      hlcTimestamp: current.hlcTimestamp,
+    },
+  );
+  return isTouchWins
+    ? {
+        ...current,
+        modified: event.timestamp,
+        modifiedBy: event.deviceId,
+        ...(event.hlcTimestamp !== undefined && { hlcTimestamp: event.hlcTimestamp }),
+      }
+    : current;
+}
+
+function computeMigratedEntityMeta(
+  existingMeta: EntityMergeMeta | undefined,
+  properties: Node['properties'],
+  writerStamp: PropertyWriterStamp,
+): EntityMergeMeta {
+  const base = existingMeta ?? { exists: true, tombstoned: false, propertyWriters: new Map() };
+  const propertyWriters = new Map<string, PropertyWriterStamp>();
+  for (const key of properties.keys()) {
+    propertyWriters.set(key, writerStamp);
+  }
+  return {
+    ...base,
+    exists: true,
+    tombstoned: false,
+    propertyWriters,
+  };
+}
+
 function isNodeEvent(
   event: GraphEvent,
 ): event is Extract<
@@ -467,7 +518,9 @@ function isNodeEvent(
     case 'EdgePropertiesUpdated':
     case 'EdgeDeleted':
     case 'WorkflowStarted':
-    case 'WorkflowCompleted': {
+    case 'WorkflowCompleted':
+    case 'ShapeMigrationRegistered':
+    case 'ShapeMigrationSwapped': {
       return false;
     }
   }
@@ -739,9 +792,76 @@ export function mergeEvents(
     }
   };
 
+  const applyShapeMigrationSwappedInPlace = (
+    event: Extract<GraphEvent, Readonly<{ type: 'ShapeMigrationSwapped' }>>,
+  ): readonly (NodeId | EdgeId)[] => {
+    const writerStamp = writerStampFromEvent(event);
+    const touchedNodes = event.migratedNodes.flatMap((patch): readonly NodeId[] => {
+      const existing = currentNodes().get(patch.id);
+      if (!existing) return [];
+      mutableNodes ??= new Map(graph.nodes);
+      mutableNodeMeta ??= new Map(state.nodeMeta);
+      mutableNodes.set(patch.id, {
+        ...existing,
+        shape: event.toShapeId,
+        properties: patch.properties,
+        metadata: computeMigratedEntityMetadata(existing.metadata, event),
+      });
+      mutableNodeMeta.set(
+        patch.id,
+        computeMigratedEntityMeta(mutableNodeMeta.get(patch.id), patch.properties, writerStamp),
+      );
+      return [patch.id];
+    });
+    const touchedEdges = event.migratedEdges.flatMap((patch): readonly EdgeId[] => {
+      const existing = currentEdges().get(patch.id);
+      if (!existing) return [];
+      mutableEdges ??= new Map(graph.edges);
+      mutableEdgeMeta ??= new Map(state.edgeMeta);
+      mutableEdges.set(patch.id, {
+        ...existing,
+        shape: event.toShapeId,
+        properties: patch.properties,
+        metadata: computeMigratedEntityMetadata(existing.metadata, event),
+      });
+      mutableEdgeMeta.set(
+        patch.id,
+        computeMigratedEntityMeta(mutableEdgeMeta.get(patch.id), patch.properties, writerStamp),
+      );
+      return [patch.id];
+    });
+    return [...touchedNodes, ...touchedEdges];
+  };
+
   const applyEventInPlace = (event: GraphEvent): readonly (NodeId | EdgeId)[] => {
     if (event.type === 'WorkflowStarted' || event.type === 'WorkflowCompleted') {
       return [];
+    }
+    if (event.type === 'ShapeMigrationRegistered') {
+      graphChanged = true;
+      workingRevision = accumulateRevision(workingRevision, event.eventId);
+      workingMetadata = updateTemporalMetadata(workingMetadata, event);
+      return [];
+    }
+    if (event.type === 'ShapeMigrationSwapped') {
+      const touched = applyShapeMigrationSwappedInPlace(event);
+      graphChanged = true;
+      workingRevision = accumulateRevision(workingRevision, event.eventId);
+      workingMetadata = updateTemporalMetadata(workingMetadata, event);
+      if (workingIndexes !== undefined) {
+        workingIndexes = advanceIndexesForEvent({
+          baseGraph: graph,
+          indexes: workingIndexes,
+          event,
+          metadata: workingMetadata,
+          revision: workingRevision,
+          nodes: currentNodes(),
+          edges: currentEdges(),
+          previousNode: undefined,
+          previousEdge: undefined,
+        });
+      }
+      return touched;
     }
 
     const previousNode =

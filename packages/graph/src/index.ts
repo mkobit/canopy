@@ -70,6 +70,10 @@ export type {
   EdgeCreated,
   EdgePropertiesUpdated,
   EdgeDeleted,
+  ShapeMigrationRegistered,
+  MigratedNodePatch,
+  MigratedEdgePatch,
+  ShapeMigrationSwapped,
 } from './events';
 
 export type {
@@ -149,3 +153,4 @@ export * from './batch-validation';
 export * from './graph-session';
 export * from './draft-session';
 export * from './plugin-validation';
+export * from './shape-migration';
