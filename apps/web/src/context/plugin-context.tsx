@@ -220,10 +220,7 @@ const toWitValue = (value: unknown): WitPropertyValue => {
   if (typeof value === 'boolean') {
     return { tag: 'boolean', val: value };
   }
-  if (isStringArray(value)) {
-    return { tag: 'list-of-text', val: value };
-  }
-  return { tag: 'none' };
+  return isStringArray(value) ? { tag: 'list-of-text', val: value } : { tag: 'none' };
 };
 
 const toGraphPropertyValue = (value: WitPropertyValue): PropertyValue => {
