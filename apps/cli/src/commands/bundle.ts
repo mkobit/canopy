@@ -41,9 +41,9 @@ const parseBundleManifestJson = (rawJson: string): Result<CanopyV0BundleManifest
     'viewNodeIds' in value && isStringArray(value.viewNodeIds) ? value.viewNodeIds : [];
   const pluginIds = 'pluginIds' in value && isStringArray(value.pluginIds) ? value.pluginIds : [];
   const activationKeyRequired =
-    'activationKeyRequired' in value && typeof value.activationKeyRequired === 'boolean'
-      ? value.activationKeyRequired
-      : false;
+    'activationKeyRequired' in value &&
+    typeof value.activationKeyRequired === 'boolean' &&
+    value.activationKeyRequired;
 
   return ok({
     bundleId,

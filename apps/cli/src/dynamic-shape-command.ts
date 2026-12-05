@@ -132,7 +132,7 @@ export const matchDynamicShapeCreate = (argv: readonly string[]): DynamicMatch |
     shapeName === undefined ||
     action !== 'create' ||
     shapeName.startsWith('-') ||
-    STATIC_NODE_SUBCOMMANDS.some((staticName) => staticName === shapeName)
+    (STATIC_NODE_SUBCOMMANDS as readonly string[]).includes(shapeName)
   ) {
     return undefined;
   }
@@ -215,8 +215,9 @@ const coerceScalarValue = (
     }
     case 'boolean': {
       if (rawValue === 'true') return ok(true);
-      if (rawValue === 'false') return ok(false);
-      return err(`Property '${key}' must be 'true' or 'false' (received '${rawValue}').`);
+      return rawValue === 'false'
+        ? ok(false)
+        : err(`Property '${key}' must be 'true' or 'false' (received '${rawValue}').`);
     }
     case 'text':
     case 'instant':

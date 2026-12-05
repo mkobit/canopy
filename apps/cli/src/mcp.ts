@@ -146,11 +146,12 @@ const MCP_TOOLS = [
 ] as const;
 
 const isBatchOperationKind = (value: unknown): value is CanopyV0BatchOperationKind =>
-  typeof value === 'string' && CANOPY_V0_BATCH_OPERATION_KIND_VALUES.some((kind) => kind === value);
+  typeof value === 'string' &&
+  (CANOPY_V0_BATCH_OPERATION_KIND_VALUES as readonly string[]).includes(value);
 
 const isConsistencyMode = (value: unknown): value is CanopyV0WriteConsistencyMode =>
   typeof value === 'string' &&
-  CANOPY_V0_WRITE_CONSISTENCY_MODE_VALUES.some((mode) => mode === value);
+  (CANOPY_V0_WRITE_CONSISTENCY_MODE_VALUES as readonly string[]).includes(value);
 
 const parsePropertyEntries = (value: unknown): readonly CanopyV0PropertyEntry[] | undefined => {
   if (!Array.isArray(value)) return undefined;
