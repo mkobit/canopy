@@ -659,11 +659,9 @@ export async function runShadowShapeMigration(
       });
     }
 
-    if (swapResult.error.kind === 'concurrency-conflict' && attempt < maxAttempts) {
-      return attemptSwap(nextBuild, attempt + 1);
-    }
-
-    return error({ status: 'aborted', errors: [swapResult.error.message] });
+    return swapResult.error.kind === 'concurrency-conflict' && attempt < maxAttempts
+      ? attemptSwap(nextBuild, attempt + 1)
+      : error({ status: 'aborted', errors: [swapResult.error.message] });
   };
 
   return attemptSwap(initialBuildResult.value, 1);
