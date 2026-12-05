@@ -343,6 +343,12 @@ function main(): undefined {
       forbiddenRoot: forbiddenApiAdapterRoot,
       aliases: readTypescriptAliases(path.join(rootDirectory, 'apps/web/tsconfig.json')),
     },
+    {
+      sourceRoot: path.join(rootDirectory, 'apps/server/src'),
+      forbiddenPackage: '@canopy/api-adapter',
+      forbiddenRoot: forbiddenApiAdapterRoot,
+      aliases: readTypescriptAliases(path.join(rootDirectory, 'apps/server/tsconfig.json')),
+    },
   ]).map((violation) => ({
     kind: 'source-import' as const,
     message: `${path.relative(rootDirectory, violation.importer)} imports forbidden ${violation.forbiddenPackage} through "${violation.specifier}"`,
