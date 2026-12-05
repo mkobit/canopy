@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fromThrowable } from '@canopy/graph';
 
 // Nonce-keyed, schema-validated, size-bounded, rate-limited host↔frame bridge
 // (design decision 5). Opaque frames all report `origin === "null"`, so origin
@@ -42,12 +43,8 @@ export type FrameMessageOutcome =
   | Readonly<{ accepted: false; reason: FrameMessageRejection }>;
 
 const serializedSize = (data: unknown): number => {
-  // eslint-disable-next-line functional/no-try-statements -- non-serializable payloads are treated as oversized/malformed
-  try {
-    return new TextEncoder().encode(JSON.stringify(data)).length;
-  } catch {
-    return Infinity;
-  }
+  const encoded = fromThrowable(() => new TextEncoder().encode(JSON.stringify(data)).length);
+  return encoded.ok ? encoded.value : Infinity;
 };
 
 // Pure inbound-message gate: source identity → size → schema (`.strict()`, which

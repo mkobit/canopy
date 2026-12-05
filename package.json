@@ -24,6 +24,7 @@
     "check:preview2-shim-leak": "bun tools/check-preview2-shim-leak.ts",
     "check:built-package-exports": "bun tools/check-built-package-exports.ts",
     "check:ci-tooling": "bun tools/check-ci-tooling.ts",
+    "sbom": "bun tools/generate-sbom.ts",
     "refactor:check": "bun tools/refactor-ts.ts --check",
     "refactor:fix": "bun tools/refactor-ts.ts --fix",
     "audit:ai-tools": "bun tools/audit-ai-tool-releases.ts",

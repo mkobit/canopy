@@ -1,6 +1,6 @@
 import type React from 'react';
 import { z } from 'zod';
-import { fromThrowable, type Graph, type Node } from '@canopy/graph';
+import { fromAsyncThrowable, fromThrowable, type Graph, type Node } from '@canopy/graph';
 import { createGraphAccessContext } from '@canopy/graph-access';
 import {
   executeSandboxedGuestPlugin,
@@ -160,8 +160,7 @@ export const executeWasmRender = async (
   // Dynamic import + component instantiation can throw (module load, WASM
   // instantiation); convert any throw to a non-fatal error so the caller renders
   // the native fallback rather than hanging on a rejected promise.
-  // eslint-disable-next-line functional/no-try-statements -- boundary guard for WASM module load/instantiation
-  try {
+  const rendered = await fromAsyncThrowable(async (): Promise<WasmRenderResult> => {
     const guest = await guestLoader();
 
     const context = createGraphAccessContext({ graph });
@@ -184,11 +183,13 @@ export const executeWasmRender = async (
           errorKind: 'execution-error',
         }
       : { ok: true, html: outputParse.data.html };
-  } catch (error) {
-    return {
-      ok: false,
-      error: error instanceof Error ? error.message : String(error),
-      errorKind: 'execution-error',
-    };
-  }
+  });
+
+  return rendered.ok
+    ? rendered.value
+    : {
+        ok: false,
+        error: rendered.error.message,
+        errorKind: 'execution-error',
+      };
 };

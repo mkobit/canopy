@@ -293,11 +293,11 @@ export const executeSandboxedGuestPluginInWorker = async (
   const { promise: resultReady, resolve: resolveResult } = Promise.withResolvers<
     SerializedResult | RenderWorkerUnavailableError
   >();
-  // eslint-disable-next-line functional/prefer-immutable-types -- mutable result side channel for unavailable worker boundaries
-  const unavailableFailure: { value?: RenderWorkerUnavailableError } = {};
+  const { promise: unavailablePromise, resolve: resolveUnavailable } =
+    Promise.withResolvers<RenderWorkerUnavailableError>();
 
   const onUnavailable = (error: RenderWorkerUnavailableError): void => {
-    unavailableFailure.value = error;
+    resolveUnavailable(error);
   };
 
   const onWorkerFailure = createWorkerLoadFailureHandler(worker, onUnavailable, resolveResult);
@@ -332,9 +332,10 @@ export const executeSandboxedGuestPluginInWorker = async (
   worker.removeEventListener('message', onMessage);
   worker.removeEventListener('error', onWorkerFailure);
   worker.removeEventListener('messageerror', onWorkerMessageFailure);
+  const unavailableError = await Promise.race([unavailablePromise, Promise.resolve(undefined)]);
   if (terminatedWorkers.has(worker))
-    return unavailableFailure.value === undefined ? outcome : err(unavailableFailure.value);
+    return unavailableError === undefined ? outcome : err(unavailableError);
   releaseWorker(worker);
 
-  return unavailableFailure.value === undefined ? outcome : err(unavailableFailure.value);
+  return unavailableError === undefined ? outcome : err(unavailableError);
 };
