@@ -1,12 +1,13 @@
 import type { Graph } from './graph';
 import type { GraphEvent } from './events';
-import type { BatchId, CommitSeq, EdgeId, NodeId } from './identifiers';
+import type { BatchId, CommitSeq, EdgeId, NodeId, ShapeId } from './identifiers';
 import type { HlcTimestamp } from './hlc';
+import type { PropertyValue } from './properties';
 import type { Result } from './result';
 import { err as error, ok } from './result';
 import { projectGraph } from './projection';
 import { isSystemNodeId } from './system';
-import { validateEdge, validateNode } from './validation';
+import { validateDefinitionDeletion, validateEdge, validateNode } from './validation';
 import type { ValidationError, ValidationResult } from './validation-types';
 
 export type CommitError =
@@ -53,6 +54,52 @@ function collectTouchedIds(events: readonly GraphEvent[]): Readonly<{
   );
 
   return { nodeIds: [...nodeIds], edgeIds: [...edgeIds] };
+}
+
+function findDeletedNodeDescriptor(
+  graph: Graph,
+  events: readonly GraphEvent[],
+  id: NodeId,
+): Readonly<{ shape: ShapeId | undefined; entityKind: PropertyValue | undefined }> | undefined {
+  const existing = graph.nodes.get(id);
+  if (existing !== undefined) {
+    return { shape: existing.shape, entityKind: existing.properties.get('entityKind') };
+  }
+  const created = events.find(
+    (event): event is Extract<GraphEvent, { type: 'NodeCreated' }> =>
+      event.type === 'NodeCreated' && event.id === id,
+  );
+  return created === undefined
+    ? undefined
+    : { shape: created.shapeId, entityKind: created.properties.get('entityKind') };
+}
+
+function validateDeletedDefinitions(
+  graph: Graph,
+  dryRunGraph: Graph,
+  events: readonly GraphEvent[],
+): readonly ValidationError[] {
+  const deletedNodeIds = [
+    ...new Set(
+      events
+        .filter(
+          (event): event is Extract<GraphEvent, { type: 'NodeDeleted' }> =>
+            event.type === 'NodeDeleted',
+        )
+        .map((event) => event.id)
+        .filter((id) => !isSystemNodeId(id)),
+    ),
+  ];
+
+  return deletedNodeIds.flatMap((id): readonly ValidationError[] => {
+    if (dryRunGraph.nodes.has(id)) {
+      return [];
+    }
+    const descriptor = findDeletedNodeDescriptor(graph, events, id);
+    return descriptor
+      ? validateDefinitionDeletion(dryRunGraph, id, descriptor.shape, descriptor.entityKind)
+      : [];
+  });
 }
 
 /**
@@ -103,7 +150,8 @@ export function validateBatch(
   });
 
   const allResults = [...nodeResults, ...edgeResults];
-  const allErrors = allResults.flatMap((result) => result.errors);
+  const deletionErrors = validateDeletedDefinitions(graph, dryRunGraph, events);
+  const allErrors = [...allResults.flatMap((result) => result.errors), ...deletionErrors];
   const allWarnings = allResults.flatMap((result) => result.warnings);
 
   if (allErrors.length > 0) {

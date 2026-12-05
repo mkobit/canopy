@@ -7,7 +7,7 @@ import type { PropertyDefinition, PropertyValue, PropertyValueKind } from './pro
 import type { ScalarValue } from './scalars';
 import type { NodeId, EdgeId, ShapeId } from './identifiers';
 import type { Result } from './result';
-import { asNodeId, parsePlainDate } from './factories';
+import { asNodeId, asPropertyTypeId, asShapeId, parsePlainDate } from './factories';
 import { ok, err as error, fromThrowable } from './result';
 import {
   GraphIdSchema,
@@ -16,7 +16,7 @@ import {
   PropertyDefinitionSchema,
   ShapePropertyBindingSchema,
 } from './schemas';
-import { resolveShape } from './queries';
+import { getShapes, resolveShape } from './queries';
 import { SYSTEM_IDS, isSystemNodeId } from './system';
 import { canonicalizeUri } from './url';
 import { serializeScalarForIndex } from './scalars';
@@ -1459,4 +1459,68 @@ export function validateEdge(
       edge.id,
     ),
   );
+}
+
+/**
+Checks whether deleting a `Shape` or `PropertyType` node would leave dangling
+references in `postDeleteGraph`, returning `SHAPE_IN_USE` or `PROPERTY_TYPE_IN_USE`
+errors when still referenced.
+*/
+export function validateDefinitionDeletion(
+  postDeleteGraph: Readonly<Graph>,
+  nodeId: NodeId,
+  shape: ShapeId | undefined,
+  entityKind: PropertyValue | undefined,
+): readonly ValidationError[] {
+  if (shape === SYSTEM_IDS.SHAPE) {
+    const targetShapeId = asShapeId(nodeId);
+    const usedByNode =
+      entityKind !== 'edge' &&
+      postDeleteGraph.nodes.values().some((node) => node.shape === targetShapeId);
+    const usedByEdge =
+      entityKind !== 'node' &&
+      postDeleteGraph.edges.values().some((edge) => edge.shape === targetShapeId);
+    if (!usedByNode && !usedByEdge) {
+      return [];
+    }
+    return [
+      {
+        code: 'SHAPE_IN_USE',
+        severity: 'error',
+        entityKind: 'node',
+        entityId: nodeId,
+        path: ['id'],
+        message: `Cannot delete Shape '${nodeId}' while nodes or edges still reference it`,
+      },
+    ];
+  }
+
+  if (shape === SYSTEM_IDS.PROPERTY_TYPE) {
+    const targetPropertyTypeId = asPropertyTypeId(nodeId);
+    const isReferenced = getShapes(postDeleteGraph).some((shapeNode) => {
+      const resolved = resolveShape(postDeleteGraph, asShapeId(shapeNode.id));
+      return (
+        resolved.ok &&
+        resolved.value.properties.some(
+          (binding) =>
+            binding.kind === 'reference' && binding.propertyTypeId === targetPropertyTypeId,
+        )
+      );
+    });
+    if (!isReferenced) {
+      return [];
+    }
+    return [
+      {
+        code: 'PROPERTY_TYPE_IN_USE',
+        severity: 'error',
+        entityKind: 'node',
+        entityId: nodeId,
+        path: ['id'],
+        message: `Cannot delete PropertyType '${nodeId}' while shapes still reference it`,
+      },
+    ];
+  }
+
+  return [];
 }
