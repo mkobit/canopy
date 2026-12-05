@@ -2,28 +2,35 @@
 
 ## Overview
 
-This directory defines the root `canopy` Effect CLI entrypoint (`index.ts`) and custom help/error/diagnostic output formatting and console-interception wrappers (`cli-output.ts`).
+This directory implements the `canopy` Effect CLI, dynamic schema-driven shape commands, plugin hooks, and the `canopy mcp` JSON-RPC 2.0 stdio server over `@canopy/graph-access` (`createCanopyV0Client` + `createFetchCanopyV0Transport`).
 
 ## Interface
 
+- `[index.ts:createCliProgram]` Builds the `canopy` root `Command` with shared global flags (`--url`, `--graph`, `--principal`, `--actor`, `--device-id`, `--json`), core subcommands (`graph`, `node`, `edge`, `query`, `view`, `schema`, `bundle`, `mcp`), and plugin-registered subcommands.
+- `[index.ts:rootCommand]` Default `createCliProgram()` root command instance.
+- `[index.ts:runCli]` Runs `argv` through `matchDynamicShapeCreate` first or `Command.runWith` otherwise, wrapped in `runWithCliOutput` and `withExecutableErrorReporting` without mutating `process.argv`.
+- `[plugin-hooks.ts:CanopyCliPlugin]` Immutable plugin hook interface (`id`, `registerCommands`, `beforeCommit`, `afterResponse`).
+- `[mcp.ts:McpLineStream]` Immutable line-stream interface (`readLines: AsyncIterable<string>`, `writeLine`) for stdio JSON-RPC 2.0.
+- `[mcp.ts:runMcpServer]` Handles `initialize`, `notifications/initialized`, `ping`, `tools/list`, and `tools/call` (`canopy_read_graph`, `canopy_execute_query`, `canopy_commit_transaction`, `canopy_get_schema`).
 - `[cli-output.ts:withExecutableErrorReporting]` Wraps an `Effect` with `Effect.tapCause` to report non-interrupt, error-reported failures via `reportDiagnostic`.
 - `[cli-output.ts:runWithCliOutput]` Runs a CLI `Effect` with a custom `CliOutput.Formatter` and `Console.Console` proxy that defers help output and reports `ShowHelp` errors.
 - `[cli-output.ts:cliOutputLayer]` Constructs a `CliOutput.Formatter` rendering help text, option descriptions, command synopses, version, and error messages.
-- `[index.ts:rootCommand]` Effect CLI root command `'canopy'` (`Command.make('canopy')`).
-- `[index.ts:run]` `Command.run(rootCommand, { version: '0.1.0', renderErrors: false })`.
 
 ## Invariants
 
+- `[dynamic-shape-command.ts:matchDynamicShapeCreate]` Scans past global flags before matching `node <ShapeName> create ...` and gives static `node` subcommands (`get`, `create`, `update`, `delete`) precedence.
+- `[dynamic-shape-command.ts:runDynamicShapeCreate]` Resolves the target shape and property types from `client.bundles.getSchema`, coerces `--prop key=value` and `--<key> <value>` flags against `valueKind` and `cardinality`, enforces required properties, and commits via `client.transactions.commitTransaction`.
+- `[mcp.ts:runMcpServer]` Maps `GraphAccessError` responses (including `CONCURRENCY_CONFLICT`) to MCP `isError: true` tool results and emits no response for JSON-RPC notifications.
 - `[cli-output.ts:runWithCliOutput]` Defers at most one help write in `Ref<DeferredHelp>`; when `ShowHelp` fails with `error.errors.length > 0`, deferred help is suppressed and errors/diagnostics are emitted instead.
-- `[cli-output.ts:withExecutableErrorReporting]` Interrupt-only causes (`Cause.hasInterruptsOnly`) and causes where `!Runtime.getErrorReported(Cause.squash(cause))` are not reported.
-- `[index.ts:run]` Built-in CLI error rendering is disabled (`renderErrors: false`) so `runWithCliOutput` and `withExecutableErrorReporting` control error output.
 - `[index.ts:teardown]` Interrupt-only failures exit with status code `0` instead of delegating to `Runtime.defaultTeardown`.
 
 ## Side Effects
 
-- `[cli-output.ts:runWithCliOutput]` Intercepts `Console.Console.log` via a `Proxy`, flushes buffered help text to `hostConsole.log`, writes formatted errors to `Console.error`, and emits diagnostics via `reportDiagnostic` (`Effect.logError`).
-- `[index.ts:NodeRuntime.runMain]` Top-level check on `process.argv[1]` ending with `'index.ts'` or `'index.js'` executes `runWithOutput` via `NodeRuntime.runMain` with `NodeServices.layer`.
+- `[context.ts:createCliClient]` Issues HTTP requests to the `canopy.v0` server via `fetch` with optional `x-canopy-principal` and `x-canopy-actor` headers.
+- `[mcp.ts:createProcessStdioLineStream]` Reads newline-delimited JSON-RPC frames from `process.stdin` and writes responses to `process.stdout`.
+- `[cli-output.ts:runWithCliOutput]` Intercepts `Console.Console.log` via a `Proxy`, flushes buffered help text, writes formatted errors to `Console.error`, and emits diagnostics via `Effect.logError`.
+- `[index.ts:NodeRuntime.runMain]` Top-level check on `process.argv[1]` ending with `'index.ts'` or `'index.js'` executes `runCli(process.argv.slice(2))` with `NodeServices.layer`.
 
 ## Verification
 
-- Run: `bun test`
+- Run: `bun test apps/cli`

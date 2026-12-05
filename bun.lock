@@ -43,10 +43,13 @@
         "canopy": "./dist/index.js",
       },
       "dependencies": {
+        "@canopy/graph": "workspace:*",
+        "@canopy/graph-access": "workspace:*",
         "@effect/platform-node": "4.1.4",
         "effect": "4.1.4",
       },
       "devDependencies": {
+        "@canopy/server": "workspace:*",
         "typescript": "6.0.3",
       },
     },
@@ -60,8 +63,6 @@
         "@canopy/graph": "workspace:*",
         "@canopy/graph-access": "workspace:*",
         "@canopy/plugin-host": "workspace:*",
-        "@canopy/queries": "workspace:*",
-        "@canopy/settings": "workspace:*",
         "@canopy/storage": "workspace:*",
         "@canopy/storage-file": "workspace:*",
         "@canopy/storage-sqlite": "workspace:*",

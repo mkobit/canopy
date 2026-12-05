@@ -42,6 +42,9 @@ graph TD
   web --> graphAccess
   web --> pluginHost
 
+  cli --> graph
+  cli --> graphAccess
+
   server --> graph
   server --> storage
   server --> storageFile
