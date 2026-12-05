@@ -11,18 +11,46 @@ function createMockKeyboardEvent(
     isPrevented = true;
   });
 
-  const eventTarget = overrides.target ?? document.createElement('div');
+  const defaultTarget = document.createElement('div');
 
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- Mocking React event object for hook unit test
   return {
     key: '',
-    target: eventTarget,
+    code: '',
+    location: 0,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    metaKey: false,
+    repeat: false,
+    locale: '',
+    charCode: 0,
+    keyCode: 0,
+    which: 0,
+    getModifierState: () => false,
+    nativeEvent: new KeyboardEvent('keydown'),
+    detail: 0,
+    view: {
+      styleMedia: { type: '', matchMedium: () => false },
+      document,
+    },
+    currentTarget: defaultTarget,
+    target: defaultTarget,
+    bubbles: false,
+    cancelable: false,
     get defaultPrevented() {
       return isPrevented;
     },
+    eventPhase: 0,
+    isTrusted: false,
     preventDefault,
+    isDefaultPrevented: () => isPrevented,
+    stopPropagation: mock(),
+    isPropagationStopped: () => false,
+    persist: mock(),
+    timeStamp: 0,
+    type: 'keydown',
     ...overrides,
-  } as unknown as React.KeyboardEvent<HTMLElement>;
+  };
 }
 
 describe('useSpatialGraphNavigation', () => {
