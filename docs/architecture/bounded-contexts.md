@@ -20,6 +20,7 @@ graph TD
   pluginHost[@canopy/plugin-host]
   web[apps/web]
   cli[apps/cli]
+  server[apps/server]
 
   queries --> graph
   settings --> graph
@@ -40,6 +41,13 @@ graph TD
   web --> storageIndexeddb
   web --> graphAccess
   web --> pluginHost
+
+  server --> graph
+  server --> storage
+  server --> storageFile
+  server --> storageSqlite
+  server --> graphAccess
+  server --> pluginHost
 ```
 
 `@canopy/graph` is the leaf and has no internal dependencies.

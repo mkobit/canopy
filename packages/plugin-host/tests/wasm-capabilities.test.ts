@@ -124,6 +124,13 @@ describe('WASM Capability Security Token Validation', () => {
       const expectedSensitive = [
         'render:interactive',
         'network:connect',
+        'fs:read',
+        'fs:write',
+        'fs:list',
+        'http:fetch',
+        'secrets:resolve',
+        'clock:now',
+        'clock:schedule',
         'write:create-node',
         'write:update-properties',
         'write:delete-node',

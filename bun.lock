@@ -50,6 +50,26 @@
         "typescript": "6.0.3",
       },
     },
+    "apps/server": {
+      "name": "@canopy/server",
+      "version": "0.0.0",
+      "bin": {
+        "canopy-server": "./dist/index.js",
+      },
+      "dependencies": {
+        "@canopy/graph": "workspace:*",
+        "@canopy/graph-access": "workspace:*",
+        "@canopy/plugin-host": "workspace:*",
+        "@canopy/queries": "workspace:*",
+        "@canopy/settings": "workspace:*",
+        "@canopy/storage": "workspace:*",
+        "@canopy/storage-file": "workspace:*",
+        "@canopy/storage-sqlite": "workspace:*",
+      },
+      "devDependencies": {
+        "typescript": "6.0.3",
+      },
+    },
     "apps/web": {
       "name": "@canopy/web",
       "version": "0.0.0",
@@ -334,6 +354,8 @@
     "@canopy/plugin-host": ["@canopy/plugin-host@workspace:packages/plugin-host"],
 
     "@canopy/queries": ["@canopy/queries@workspace:packages/queries"],
+
+    "@canopy/server": ["@canopy/server@workspace:apps/server"],
 
     "@canopy/settings": ["@canopy/settings@workspace:packages/settings"],
 

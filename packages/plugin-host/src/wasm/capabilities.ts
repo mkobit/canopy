@@ -18,6 +18,13 @@ export type WasmCapability =
   | 'render:raw-html'
   | 'render:interactive'
   | 'network:connect'
+  | 'fs:read'
+  | 'fs:write'
+  | 'fs:list'
+  | 'http:fetch'
+  | 'secrets:resolve'
+  | 'clock:now'
+  | 'clock:schedule'
   | 'wizard'
   | 'read:*'
   | 'write:*'
@@ -39,6 +46,13 @@ export const KNOWN_WASM_CAPABILITIES = [
   'render:raw-html',
   'render:interactive',
   'network:connect',
+  'fs:read',
+  'fs:write',
+  'fs:list',
+  'http:fetch',
+  'secrets:resolve',
+  'clock:now',
+  'clock:schedule',
   'wizard',
   'read:*',
   'write:*',
@@ -49,6 +63,13 @@ export const KNOWN_WASM_CAPABILITIES = [
 export const SENSITIVE_WASM_CAPABILITIES: ReadonlySet<WasmCapability> = new Set([
   'render:interactive',
   'network:connect',
+  'fs:read',
+  'fs:write',
+  'fs:list',
+  'http:fetch',
+  'secrets:resolve',
+  'clock:now',
+  'clock:schedule',
   'write:create-node',
   'write:update-properties',
   'write:delete-node',

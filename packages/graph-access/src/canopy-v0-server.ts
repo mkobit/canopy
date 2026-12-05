@@ -148,7 +148,15 @@ export interface CanopyV0ServerRouter {
   readonly dispatch: (request: CanopyV0RouteRequest) => Promise<CanopyV0RouteResponse>;
 }
 
-interface CommittedV0BatchRecord {
+export interface CanopyV0CommitNotification {
+  readonly graphId: CanopyV0GraphId;
+  readonly commitSeq: number;
+  readonly batchId: BatchId;
+  readonly hlcTimestamp: string;
+  readonly events: readonly GraphEvent[];
+}
+
+export interface CanopyV0InitialCommitRecord {
   readonly commitSeq: number;
   readonly batchId: BatchId;
   readonly hlcTimestamp: string;
@@ -156,6 +164,21 @@ interface CommittedV0BatchRecord {
   readonly events: readonly GraphEvent[];
   readonly snapshotGraph: Graph;
 }
+
+export interface CanopyV0InitialGraph {
+  readonly graphId: CanopyV0GraphId;
+  readonly name: string;
+  readonly graph: Graph;
+  readonly session?: GraphSession | undefined;
+  readonly eventLogStore?: EventLogStore | undefined;
+  readonly createdAt?: string | undefined;
+  readonly updatedAt?: string | undefined;
+  readonly headCommitSeq?: number | undefined;
+  readonly entitySeqs?: ReadonlyMap<string, number> | undefined;
+  readonly commitLog?: readonly CanopyV0InitialCommitRecord[] | undefined;
+}
+
+type CommittedV0BatchRecord = CanopyV0InitialCommitRecord;
 
 interface ManagedV0DraftState {
   readonly draftId: string;
@@ -188,6 +211,7 @@ interface GraphRegistryStore {
   readonly readAll: () => ReadonlyMap<string, ManagedV0GraphState>;
   readonly writeAll: (next: ReadonlyMap<string, ManagedV0GraphState>) => number;
   readonly withGraphWriteLock: <T>(graphId: string, operation: () => Promise<T>) => Promise<T>;
+  readonly notifyCommit: (notification: CanopyV0CommitNotification) => Promise<void>;
 }
 
 interface BuiltOperationStep {
@@ -1433,7 +1457,67 @@ const setManagedGraphInRegistry = (
   return state;
 };
 
-const createGraphsHandlers = (registry: GraphRegistryStore): CanopyV0ServiceHandlers['graphs'] => ({
+const handleCreateGraph = (
+  registry: GraphRegistryStore,
+  request: CanopyV0CreateGraphRequest,
+  options?: CanopyV0ServerHandlerOptions,
+) => {
+  const graphId = asGraphId(request.graphId ?? createGraphId());
+  return registry.withGraphWriteLock(graphId, async () => {
+    if (registry.readAll().has(graphId)) {
+      return err(createGraphAccessError('CONCURRENCY_CONFLICT', `Graph ${graphId} already exists`));
+    }
+    const createdResult = createGraph(graphId, request.name);
+    if (!createdResult.ok) {
+      return err(createGraphAccessError('VALIDATION_ERROR', createdResult.error.message));
+    }
+    const store = options?.createEventLogStore
+      ? await options.createEventLogStore(graphId)
+      : createEmbeddedEventLogStore();
+    const deviceId = asDeviceId(request.provenance?.deviceId ?? createDeviceId());
+    const session = createGraphSession(store, graphId, deviceId);
+    const loadResult = await session.load();
+    if (!loadResult.ok) {
+      if (options?.closeEventLogStore) {
+        await options.closeEventLogStore(graphId, store);
+      }
+      return err(createGraphAccessError('INTERNAL_ERROR', loadResult.error.message));
+    }
+    const timestamp = createInstant();
+    const candidateState: ManagedV0GraphState = {
+      graphId,
+      name: request.name,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      headCommitSeq: 0,
+      graph: session.graph(),
+      session,
+      eventLogStore: store,
+      entitySeqs: new Map(),
+      commitLog: [],
+      drafts: new Map(),
+      bundles: [],
+      migrations: [],
+    };
+    const summary = createGraphSummary(candidateState);
+    if (options?.onGraphCreated) {
+      const hookResult = await options.onGraphCreated(summary);
+      if (!hookResult.ok) {
+        if (options.closeEventLogStore) {
+          await options.closeEventLogStore(graphId, store);
+        }
+        return hookResult;
+      }
+    }
+    setManagedGraphInRegistry(registry, candidateState);
+    return ok(summary);
+  });
+};
+
+const createGraphsHandlers = (
+  registry: GraphRegistryStore,
+  options?: CanopyV0ServerHandlerOptions,
+): CanopyV0ServiceHandlers['graphs'] => ({
   listGraphs: async (request: CanopyV0ListGraphsRequest) => {
     const allSummaries = [...registry.readAll().values()].map(createGraphSummary);
     const limited =
@@ -1442,48 +1526,15 @@ const createGraphsHandlers = (registry: GraphRegistryStore): CanopyV0ServiceHand
         : allSummaries;
     return ok({ graphs: limited });
   },
-  createGraph: (request: CanopyV0CreateGraphRequest) => {
-    const graphId = asGraphId(request.graphId ?? createGraphId());
-    return registry.withGraphWriteLock(graphId, async () => {
-      if (registry.readAll().has(graphId)) {
-        return err(
-          createGraphAccessError('CONCURRENCY_CONFLICT', `Graph ${graphId} already exists`),
-        );
-      }
-      const createdResult = createGraph(graphId, request.name);
-      if (!createdResult.ok) {
-        return err(createGraphAccessError('VALIDATION_ERROR', createdResult.error.message));
-      }
-      const store = createEmbeddedEventLogStore();
-      const deviceId = asDeviceId(request.provenance?.deviceId ?? createDeviceId());
-      const session = createGraphSession(store, graphId, deviceId);
-      await session.load();
-      const timestamp = createInstant();
-      const newState = setManagedGraphInRegistry(registry, {
-        graphId,
-        name: request.name,
-        createdAt: timestamp,
-        updatedAt: timestamp,
-        headCommitSeq: 0,
-        graph: session.graph(),
-        session,
-        eventLogStore: store,
-        entitySeqs: new Map(),
-        commitLog: [],
-        drafts: new Map(),
-        bundles: [],
-        migrations: [],
-      });
-      return ok(createGraphSummary(newState));
-    });
-  },
-  getGraph: async (request: CanopyV0GetGraphRequest, options?: CanopyV0HandlerOptions) => {
+  createGraph: (request: CanopyV0CreateGraphRequest) =>
+    handleCreateGraph(registry, request, options),
+  getGraph: async (request: CanopyV0GetGraphRequest, handlerOptions?: CanopyV0HandlerOptions) => {
     const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
     if (!stateResult.ok) return stateResult;
     const consistent = await resolveConsistentGraph(
       stateResult.value,
       request.consistency,
-      options?.signal,
+      handlerOptions?.signal,
     );
     if (!consistent.ok) return consistent;
     const summary = createGraphSummary(stateResult.value);
@@ -1510,7 +1561,14 @@ const createGraphsHandlers = (registry: GraphRegistryStore): CanopyV0ServiceHand
           ),
         );
       }
+      if (options?.onGraphDeleted) {
+        const hookResult = await options.onGraphDeleted(request.graphId);
+        if (!hookResult.ok) return hookResult;
+      }
       registry.writeAll(new Map([...registry.readAll()].filter(([id]) => id !== request.graphId)));
+      if (stateResult.value.eventLogStore && options?.closeEventLogStore) {
+        await options.closeEventLogStore(request.graphId, stateResult.value.eventLogStore);
+      }
       return ok({ graphId: request.graphId, deleted: true });
     }),
 });
@@ -1531,6 +1589,16 @@ const handleCommitTransaction = (
     );
     if (!committed.ok) return committed;
     setManagedGraphInRegistry(registry, committed.value.nextState);
+    const latestBatch = committed.value.nextState.commitLog.at(-1);
+    if (latestBatch) {
+      await registry.notifyCommit({
+        graphId: committed.value.nextState.graphId,
+        commitSeq: latestBatch.commitSeq,
+        batchId: latestBatch.batchId,
+        hlcTimestamp: latestBatch.hlcTimestamp,
+        events: latestBatch.events,
+      });
+    }
     return ok(committed.value.response);
   });
 
@@ -1663,6 +1731,16 @@ const handleCommitDraft = (registry: GraphRegistryStore, request: CanopyV0Commit
       ...committed.value.nextState,
       drafts: new Map(committed.value.nextState.drafts).set(draft.draftId, nextDraft),
     });
+    const latestBatch = committed.value.nextState.commitLog.at(-1);
+    if (latestBatch) {
+      await registry.notifyCommit({
+        graphId: committed.value.nextState.graphId,
+        commitSeq: latestBatch.commitSeq,
+        batchId: latestBatch.batchId,
+        hlcTimestamp: latestBatch.hlcTimestamp,
+        events: latestBatch.events,
+      });
+    }
     return ok(committed.value.response);
   });
 
@@ -2161,6 +2239,16 @@ const handleInstallBundle = (registry: GraphRegistryStore, request: CanopyV0Inst
       ...committed.value.nextState,
       bundles: [...remainingBundles, request.bundle],
     });
+    const latestBatch = committed.value.nextState.commitLog.at(-1);
+    if (latestBatch) {
+      await registry.notifyCommit({
+        graphId: committed.value.nextState.graphId,
+        commitSeq: latestBatch.commitSeq,
+        batchId: latestBatch.batchId,
+        hlcTimestamp: latestBatch.hlcTimestamp,
+        events: latestBatch.events,
+      });
+    }
     return ok({
       graphId: request.graphId,
       bundleId: request.bundle.bundleId,
@@ -2264,6 +2352,13 @@ const executeBackgroundShadowMigration = async (
         item.migrationId === migration.migrationId ? { ...item, status: 'swapped' } : item,
       ),
     });
+    await registry.notifyCommit({
+      graphId: state.graphId,
+      commitSeq: cutoverCommitSeq,
+      batchId: commitSuccess.batchId,
+      hlcTimestamp: commitSuccess.hlcTimestamp,
+      events: commitSuccess.events,
+    });
     return true;
   });
 };
@@ -2329,6 +2424,16 @@ const createBundlesHandlers = (
       );
       if (!committed.ok) return committed;
       setManagedGraphInRegistry(registry, committed.value.nextState);
+      const latestBatch = committed.value.nextState.commitLog.at(-1);
+      if (latestBatch) {
+        await registry.notifyCommit({
+          graphId: committed.value.nextState.graphId,
+          commitSeq: latestBatch.commitSeq,
+          batchId: latestBatch.batchId,
+          hlcTimestamp: latestBatch.hlcTimestamp,
+          events: latestBatch.events,
+        });
+      }
       const created = committed.value.nextState.migrations.at(-1);
       return created
         ? ok(created)
@@ -2425,35 +2530,71 @@ const createStreamsHandlers = (
   },
 });
 
-export interface CanopyV0ServerHandlerOptions {
-  readonly resolveMigrationTransform?: (
+export type CanopyV0ServerHandlerOptions = Readonly<{
+  resolveMigrationTransform?: (
     transformWasmReference: string,
   ) => Result<ShapeEntityTransform, string>;
-}
+  createEventLogStore?: (graphId: CanopyV0GraphId) => EventLogStore | Promise<EventLogStore>;
+  closeEventLogStore?: (graphId: CanopyV0GraphId, store: EventLogStore) => void | Promise<void>;
+  onCommit?: (notification: CanopyV0CommitNotification) => void | Promise<void>;
+  onGraphCreated?: (
+    summary: CanopyV0GraphSummary,
+  ) => GraphAccessResponse<void> | Promise<GraphAccessResponse<void>>;
+  onGraphDeleted?: (
+    graphId: CanopyV0GraphId,
+  ) => GraphAccessResponse<void> | Promise<GraphAccessResponse<void>>;
+}> &
+  Readonly<{
+    initialGraphs?: readonly CanopyV0InitialGraph[] | undefined;
+  }>;
+
+const toManagedInitialState = (
+  initial: CanopyV0InitialGraph,
+  now: string,
+): ManagedV0GraphState => ({
+  graphId: initial.graphId,
+  name: initial.name,
+  createdAt: initial.createdAt ?? initial.graph.metadata.created ?? now,
+  updatedAt: initial.updatedAt ?? initial.graph.metadata.modified ?? now,
+  headCommitSeq: initial.headCommitSeq ?? 0,
+  graph: initial.graph,
+  session: initial.session,
+  eventLogStore: initial.eventLogStore,
+  entitySeqs: initial.entitySeqs ?? new Map(),
+  commitLog: initial.commitLog ?? [],
+  drafts: new Map(),
+  bundles: [],
+  migrations: [],
+});
 
 export const createCanopyV0InProcessHandlers = (
   context: GraphAccessContext,
   options?: CanopyV0ServerHandlerOptions,
 ): CanopyV0ServiceHandlers => {
   const now = createInstant();
-  const initialGraph = context.session ? context.session.graph() : context.graph;
-  const initialState: ManagedV0GraphState = {
-    graphId: initialGraph.id,
-    name: initialGraph.name,
-    createdAt: initialGraph.metadata.created ?? now,
-    updatedAt: initialGraph.metadata.modified ?? now,
-    headCommitSeq: 0,
-    graph: initialGraph,
-    session: context.session,
-    eventLogStore: context.eventLogStore,
-    entitySeqs: new Map(),
-    commitLog: [],
-    drafts: new Map(),
-    bundles: [],
-    migrations: [],
-  };
+  const initialEntries: readonly (readonly [string, ManagedV0GraphState])[] =
+    options?.initialGraphs === undefined
+      ? (() => {
+          const initialGraph = context.session ? context.session.graph() : context.graph;
+          return [
+            [
+              initialGraph.id,
+              toManagedInitialState(
+                {
+                  graphId: initialGraph.id,
+                  name: initialGraph.name,
+                  graph: initialGraph,
+                  session: context.session,
+                  eventLogStore: context.eventLogStore,
+                },
+                now,
+              ),
+            ],
+          ];
+        })()
+      : options.initialGraphs.map((entry) => [entry.graphId, toManagedInitialState(entry, now)]);
   const registryCell = {
-    current: new Map<string, ManagedV0GraphState>([[initialGraph.id, initialState]]) as ReadonlyMap<
+    current: new Map<string, ManagedV0GraphState>(initialEntries) as ReadonlyMap<
       string,
       ManagedV0GraphState
     >,
@@ -2482,10 +2623,15 @@ export const createCanopyV0InProcessHandlers = (
       });
       return next;
     },
+    notifyCommit: async (notification) => {
+      if (options?.onCommit) {
+        await options.onCommit(notification);
+      }
+    },
   };
 
   return {
-    graphs: createGraphsHandlers(registry),
+    graphs: createGraphsHandlers(registry, options),
     transactions: createTransactionsHandlers(registry),
     queries: createQueriesHandlers(registry, context),
     views: createViewsHandlers(registry),
