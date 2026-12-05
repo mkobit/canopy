@@ -305,6 +305,39 @@ export const EdgeDeletedSchema = z.object({
   migrationId: z.string().optional(),
 });
 
+export const ShapeMigrationRegisteredSchema = z.object({
+  type: z.literal('ShapeMigrationRegistered'),
+  eventId: EventIdSchema,
+  migrationId: z.string().min(1),
+  fromShapeId: ShapeIdSchema,
+  toShapeId: ShapeIdSchema,
+  transformWasmRef: z.string().min(1),
+  ...eventProvenanceShape,
+});
+
+export const MigratedNodePatchSchema = z.object({
+  id: NodeIdSchema,
+  properties: PropertyMapSchema,
+});
+
+export const MigratedEdgePatchSchema = z.object({
+  id: EdgeIdSchema,
+  properties: PropertyMapSchema,
+});
+
+export const ShapeMigrationSwappedSchema = z.object({
+  type: z.literal('ShapeMigrationSwapped'),
+  eventId: EventIdSchema,
+  migrationId: z.string().min(1),
+  fromShapeId: ShapeIdSchema,
+  toShapeId: ShapeIdSchema,
+  transformWasmRef: z.string().min(1),
+  cutoverSeq: CommitSeqSchema,
+  migratedNodes: z.array(MigratedNodePatchSchema),
+  migratedEdges: z.array(MigratedEdgePatchSchema),
+  ...eventProvenanceShape,
+});
+
 export const GraphEventSchema = z.discriminatedUnion('type', [
   WorkflowStartedSchema,
   WorkflowCompletedSchema,
@@ -314,4 +347,6 @@ export const GraphEventSchema = z.discriminatedUnion('type', [
   EdgeCreatedSchema,
   EdgePropertiesUpdatedSchema,
   EdgeDeletedSchema,
+  ShapeMigrationRegisteredSchema,
+  ShapeMigrationSwappedSchema,
 ]);

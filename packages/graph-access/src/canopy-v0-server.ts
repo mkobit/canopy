@@ -20,6 +20,7 @@ import type {
   ReadConsistencyError,
   ReadModelPort,
   Result,
+  ShapeEntityTransform,
   ValidationError,
   WritePrecondition,
 } from '@canopy/graph';
@@ -59,6 +60,7 @@ import {
   getGraphSnapshotAt,
   mergeEvents,
   ok,
+  runShadowShapeMigration,
   parseInstant,
 } from '@canopy/graph';
 import {
@@ -685,6 +687,17 @@ const buildRegisterMigrationEvents = (
     status: 'registered',
     registeredCommitSeq: nextCommitSeq,
   };
+  const registeredEvent: GraphEvent = {
+    type: 'ShapeMigrationRegistered',
+    eventId: createEventId(),
+    migrationId,
+    fromShapeId: asShapeId(operation.fromShapeId),
+    toShapeId: asShapeId(operation.toShapeId),
+    transformWasmRef: operation.transformWasmRef,
+    timestamp: createInstant(),
+    deviceId: asDeviceId(provenance.deviceId),
+    batchId,
+  };
   const migrationEvent: GraphEvent = {
     type: 'NodeCreated',
     eventId: createEventId(),
@@ -702,7 +715,7 @@ const buildRegisterMigrationEvents = (
     batchId,
   };
   return ok({
-    events: [migrationEvent],
+    events: [registeredEvent, migrationEvent],
     touchedEntityIds: [migrationNodeId],
     migration,
   });
@@ -1319,6 +1332,16 @@ const formatGraphEventJson = (event: GraphEvent): string =>
     ...event,
     ...('properties' in event && { properties: Object.fromEntries(event.properties) }),
     ...('changes' in event && { changes: Object.fromEntries(event.changes) }),
+    ...(event.type === 'ShapeMigrationSwapped' && {
+      migratedNodes: event.migratedNodes.map((patch) => ({
+        ...patch,
+        properties: Object.fromEntries(patch.properties),
+      })),
+      migratedEdges: event.migratedEdges.map((patch) => ({
+        ...patch,
+        properties: Object.fromEntries(patch.properties),
+      })),
+    }),
   });
 
 const stepBfsTraversal = (
@@ -2146,8 +2169,110 @@ const handleInstallBundle = (registry: GraphRegistryStore, request: CanopyV0Inst
     });
   });
 
+const updateMigrationStatusInRegistry = (
+  registry: GraphRegistryStore,
+  graphId: string,
+  migrationId: string,
+  status: CanopyV0ShapeMigrationRecord['status'],
+): boolean => {
+  const stateResult = getManagedGraphFromRegistry(registry, graphId);
+  if (!stateResult.ok) return false;
+  const state = stateResult.value;
+  setManagedGraphInRegistry(registry, {
+    ...state,
+    migrations: state.migrations.map((item) =>
+      item.migrationId === migrationId ? { ...item, status } : item,
+    ),
+  });
+  return true;
+};
+
+const executeBackgroundShadowMigration = async (
+  registry: GraphRegistryStore,
+  graphId: string,
+  migration: CanopyV0ShapeMigrationRecord,
+  provenance: CanopyV0ActorProvenance,
+  resolveMigrationTransform: (
+    transformWasmReference: string,
+  ) => Result<ShapeEntityTransform, string>,
+): Promise<boolean> => {
+  const startState = await registry.withGraphWriteLock(graphId, async () => {
+    const stateResult = getManagedGraphFromRegistry(registry, graphId);
+    if (!stateResult.ok) return undefined;
+    updateMigrationStatusInRegistry(registry, graphId, migration.migrationId, 'building-green');
+    return {
+      session: stateResult.value.session,
+      eventLogStore: stateResult.value.eventLogStore,
+    };
+  });
+  if (!startState) return false;
+
+  const transformResult = resolveMigrationTransform(migration.transformWasmRef);
+  if (!transformResult.ok || !startState.session || !startState.eventLogStore) {
+    return registry.withGraphWriteLock(graphId, async () =>
+      updateMigrationStatusInRegistry(registry, graphId, migration.migrationId, 'aborted'),
+    );
+  }
+
+  const migrationResult = await runShadowShapeMigration(
+    startState.session,
+    startState.eventLogStore,
+    asGraphId(graphId),
+    {
+      migrationId: migration.migrationId,
+      fromShapeId: asShapeId(migration.fromShapeId),
+      toShapeId: asShapeId(migration.toShapeId),
+      transformWasmRef: migration.transformWasmRef,
+    },
+    transformResult.value,
+    {
+      provenance: {
+        principalId: asPrincipalId(provenance.principalId),
+        actorId: asActorId(provenance.actorId),
+        actorKind: provenance.actorKind,
+        deviceId: asDeviceId(provenance.deviceId),
+      },
+    },
+  );
+
+  return registry.withGraphWriteLock(graphId, async () => {
+    const stateResult = getManagedGraphFromRegistry(registry, graphId);
+    if (!stateResult.ok) return false;
+    const state = stateResult.value;
+    if (!migrationResult.ok) {
+      return updateMigrationStatusInRegistry(registry, graphId, migration.migrationId, 'aborted');
+    }
+    const { cutoverCommitSeq, commitSuccess } = migrationResult.value;
+    setManagedGraphInRegistry(registry, {
+      ...state,
+      updatedAt: createInstant(),
+      headCommitSeq: cutoverCommitSeq,
+      graph: commitSuccess.graph,
+      entitySeqs: startState.session ? startState.session.entitySeqs() : state.entitySeqs,
+      commitLog: [
+        ...state.commitLog,
+        {
+          commitSeq: cutoverCommitSeq,
+          batchId: commitSuccess.batchId,
+          hlcTimestamp: commitSuccess.hlcTimestamp,
+          eventIds: commitSuccess.events.map((event) => event.eventId),
+          events: commitSuccess.events,
+          snapshotGraph: commitSuccess.graph,
+        },
+      ],
+      migrations: state.migrations.map((item) =>
+        item.migrationId === migration.migrationId ? { ...item, status: 'swapped' } : item,
+      ),
+    });
+    return true;
+  });
+};
+
 const createBundlesHandlers = (
   registry: GraphRegistryStore,
+  resolveMigrationTransform?: (
+    transformWasmReference: string,
+  ) => Result<ShapeEntityTransform, string>,
 ): CanopyV0ServiceHandlers['bundles'] => ({
   listBundles: async (request: CanopyV0ListBundlesRequest, options?: CanopyV0HandlerOptions) => {
     const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
@@ -2184,8 +2309,8 @@ const createBundlesHandlers = (
         })
       : consistent;
   },
-  registerShapeMigration: (request: CanopyV0RegisterShapeMigrationRequest) =>
-    registry.withGraphWriteLock(request.graphId, async () => {
+  registerShapeMigration: async (request: CanopyV0RegisterShapeMigrationRequest) => {
+    const lockedResult = await registry.withGraphWriteLock(request.graphId, async () => {
       const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
       if (!stateResult.ok) return stateResult;
       const committed = await commitOperationsToGraphState(
@@ -2208,7 +2333,20 @@ const createBundlesHandlers = (
       return created
         ? ok(created)
         : err(createGraphAccessError('INTERNAL_ERROR', 'Shape migration was not recorded'));
-    }),
+    });
+
+    if (resolveMigrationTransform && lockedResult.ok) {
+      void executeBackgroundShadowMigration(
+        registry,
+        request.graphId,
+        lockedResult.value,
+        request.provenance,
+        resolveMigrationTransform,
+      );
+    }
+
+    return lockedResult;
+  },
 });
 
 const createStreamsHandlers = (
@@ -2287,8 +2425,15 @@ const createStreamsHandlers = (
   },
 });
 
+export interface CanopyV0ServerHandlerOptions {
+  readonly resolveMigrationTransform?: (
+    transformWasmReference: string,
+  ) => Result<ShapeEntityTransform, string>;
+}
+
 export const createCanopyV0InProcessHandlers = (
   context: GraphAccessContext,
+  options?: CanopyV0ServerHandlerOptions,
 ): CanopyV0ServiceHandlers => {
   const now = createInstant();
   const initialGraph = context.session ? context.session.graph() : context.graph;
@@ -2344,7 +2489,7 @@ export const createCanopyV0InProcessHandlers = (
     transactions: createTransactionsHandlers(registry),
     queries: createQueriesHandlers(registry, context),
     views: createViewsHandlers(registry),
-    bundles: createBundlesHandlers(registry),
+    bundles: createBundlesHandlers(registry, options?.resolveMigrationTransform),
     streams: createStreamsHandlers(registry),
   };
 };

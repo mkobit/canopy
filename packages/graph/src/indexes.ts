@@ -530,8 +530,12 @@ function isConfigEvent(event: GraphEvent, previousGraph: Graph, nextGraph: Graph
       return isConfigNodeShape(nextGraph.nodes.get(event.id)?.shape);
     }
     case 'WorkflowStarted':
-    case 'WorkflowCompleted': {
+    case 'WorkflowCompleted':
+    case 'ShapeMigrationRegistered': {
       return false;
+    }
+    case 'ShapeMigrationSwapped': {
+      return true;
     }
   }
 }
@@ -719,8 +723,10 @@ function updateReadModelIndexesForEvent(
       return indexes;
     }
     case 'WorkflowStarted':
-    case 'WorkflowCompleted': {
-      return indexes; // no graph-shape change
+    case 'WorkflowCompleted':
+    case 'ShapeMigrationRegistered':
+    case 'ShapeMigrationSwapped': {
+      return indexes; // no graph-shape change (or handled via isConfigEvent rebuild)
     }
   }
 }
