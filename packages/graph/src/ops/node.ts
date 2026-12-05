@@ -6,7 +6,7 @@ import type { GraphEvent, GraphResult } from '../events';
 import type { PropertyValue } from '../properties';
 import { createInstant, createEventId } from '../factories';
 import { ok, err as error } from '../result';
-import { validateNode } from '../validation';
+import { validateDefinitionDeletion, validateNode } from '../validation';
 import { resolveShape } from '../queries';
 import { isSystemNodeId } from '../system';
 
@@ -98,7 +98,8 @@ export function removeNode(
     return error(new Error(`Cannot delete system node: ${nodeId}`));
   }
 
-  if (!graph.nodes.has(nodeId)) {
+  const existingNode = graph.nodes.get(nodeId);
+  if (!existingNode) {
     return ok({
       graph,
       events: [],
@@ -126,6 +127,19 @@ export function removeNode(
   const newEdges = new Map(
     [...graph.edges].filter(([_id, edge]) => edge.source !== nodeId && edge.target !== nodeId),
   );
+
+  if (options.validate) {
+    const deletionIssues = validateDefinitionDeletion(
+      { ...graph, nodes: newNodes, edges: newEdges },
+      nodeId,
+      existingNode.shape,
+      existingNode.properties.get('entityKind'),
+    );
+    const firstIssue = deletionIssues[0];
+    if (firstIssue !== undefined) {
+      return error(new Error(`${firstIssue.message} (${firstIssue.code})`));
+    }
+  }
 
   const newGraph = {
     ...graph,

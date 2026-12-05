@@ -27,6 +27,7 @@ import {
   type Node,
   type NodeCreated,
   type PropertyValue,
+  type ShapeEntityTransform,
   type ShapeMigrationRegistered,
   type ShapeMigrationSwapped,
 } from './index';
@@ -479,5 +480,160 @@ describe('Shape migration Blue-Green shadow projection', () => {
     if (!projected.ok) return;
     expect(step2.graph.revision).toBe(projected.value.revision);
     expect(step2.graph.nodes.get(n1)?.shape).toBe(projected.value.nodes.get(n1)?.shape);
+  });
+
+  it('aborts projectGreenShadow when toShapeId is inactive and allows inactive fromShapeId', () => {
+    const graphId = createGraphId();
+    const initial = createGraph(graphId, 'test');
+    expect(initial.ok).toBe(true);
+    if (!initial.ok) return;
+
+    const inactiveFromShape: NodeCreated = {
+      ...makeShapeNodeEvent(v1NodeShapeId, 'title'),
+      properties: new Map([
+        ...makeShapeNodeEvent(v1NodeShapeId, 'title').properties,
+        ['status', 'inactive'],
+      ]),
+    };
+    const inactiveToShape: NodeCreated = {
+      ...makeShapeNodeEvent(v2NodeShapeId, 'summary'),
+      properties: new Map([
+        ...makeShapeNodeEvent(v2NodeShapeId, 'summary').properties,
+        ['status', 'inactive'],
+      ]),
+    };
+    const activeToShape = makeShapeNodeEvent(v2NodeShapeId, 'summary');
+    const entityId = createNodeId();
+    const entityEvent: NodeCreated = {
+      type: 'NodeCreated',
+      eventId: createEventId(),
+      id: entityId,
+      shapeId: v1NodeShapeId,
+      properties: new Map([['title', 'Hello']]),
+      timestamp: createInstant(),
+      deviceId,
+    };
+
+    const meta = {
+      eventId: createEventId(),
+      timestamp: createInstant(),
+      deviceId,
+    };
+    const identityTransform: ShapeEntityTransform = (entity) => {
+      const title = entity.properties.get('title') ?? 'fallback';
+      return ok({
+        ...entity,
+        properties: new Map([['summary', title]]),
+      });
+    };
+
+    // Inactive toShapeId aborts even if no entities match
+    const inactiveTargetGraph = projectGraph([inactiveToShape], initial.value);
+    expect(inactiveTargetGraph.ok).toBe(true);
+    if (!inactiveTargetGraph.ok) return;
+    const aborted = projectGreenShadow(
+      {
+        graph: inactiveTargetGraph.value,
+        mergeState: createMergeState(),
+        headCommitSeq: 1 as ShapeMigrationSwapped['cutoverSeq'],
+        lastAppliedEventId: inactiveToShape.eventId,
+      },
+      {
+        migrationId: 'mig-inactive-target',
+        fromShapeId: v1NodeShapeId,
+        toShapeId: v2NodeShapeId,
+        transformWasmRef: 'wasm:inactive-target',
+      },
+      identityTransform,
+      meta,
+    );
+    expect(aborted.ok).toBe(false);
+    if (!aborted.ok) {
+      expect(aborted.error.status).toBe('aborted');
+      expect(aborted.error.errors.some((message) => message.includes('SHAPE_INACTIVE'))).toBe(true);
+    }
+
+    // Inactive fromShapeId with active toShapeId succeeds
+    const validGraph = projectGraph([inactiveFromShape, activeToShape, entityEvent], initial.value);
+    expect(validGraph.ok).toBe(true);
+    if (!validGraph.ok) return;
+    const succeeded = projectGreenShadow(
+      {
+        graph: validGraph.value,
+        mergeState: createMergeState(),
+        headCommitSeq: 3 as ShapeMigrationSwapped['cutoverSeq'],
+        lastAppliedEventId: entityEvent.eventId,
+      },
+      {
+        migrationId: 'mig-inactive-source',
+        fromShapeId: v1NodeShapeId,
+        toShapeId: v2NodeShapeId,
+        transformWasmRef: 'wasm:inactive-source',
+      },
+      identityTransform,
+      meta,
+    );
+    expect(succeeded.ok).toBe(true);
+  });
+
+  it('aborts runShadowShapeMigration during tail catch-up when toShapeId becomes inactive with no retransforms', async () => {
+    const graphId = createGraphId();
+    const eventLog = createTestEventLog();
+    const session = createGraphSession(eventLog, graphId, deviceId);
+    const v1Shape = makeShapeNodeEvent(v1NodeShapeId, 'title');
+    const v2Shape = makeShapeNodeEvent(v2NodeShapeId, 'summary');
+    const entityId = createNodeId();
+    const entityEvent: NodeCreated = {
+      type: 'NodeCreated',
+      eventId: createEventId(),
+      id: entityId,
+      shapeId: v1NodeShapeId,
+      properties: new Map([['title', 'Hello']]),
+      timestamp: createInstant(),
+      deviceId,
+    };
+
+    const seedCommit = await session.commit([v1Shape, v2Shape, entityEvent], {
+      provenance: { deviceId },
+    });
+    expect(seedCommit.ok).toBe(true);
+    if (!seedCommit.ok) return;
+
+    // Append a tail event directly to eventLog that deactivates toShapeId without touching any entity
+    const deactivateTailEvent: GraphEvent = {
+      type: 'NodePropertiesUpdated',
+      eventId: createEventId(),
+      id: asNodeId(v2NodeShapeId),
+      changes: new Map([['status', 'inactive']]),
+      timestamp: createInstant(),
+      deviceId,
+    };
+    const appended = await eventLog.appendEvents(graphId, [deactivateTailEvent]);
+    expect(appended.ok).toBe(true);
+
+    const migrationResult = await runShadowShapeMigration(
+      session,
+      eventLog,
+      graphId,
+      {
+        migrationId: 'mig-tail-inactive',
+        fromShapeId: v1NodeShapeId,
+        toShapeId: v2NodeShapeId,
+        transformWasmRef: 'wasm:tail-inactive',
+      },
+      (entity) =>
+        ok({
+          ...entity,
+          properties: new Map([['summary', entity.properties.get('title') ?? 'fallback']]),
+        }),
+      { deviceId },
+    );
+
+    expect(migrationResult.ok).toBe(false);
+    if (migrationResult.ok) return;
+    expect(migrationResult.error.status).toBe('aborted');
+    expect(migrationResult.error.errors.some((message) => message.includes('SHAPE_INACTIVE'))).toBe(
+      true,
+    );
   });
 });

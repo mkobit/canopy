@@ -36,6 +36,7 @@ import {
 } from './incremental-projection';
 import { buildGraphIndexes } from './indexes';
 import type { Node } from './node';
+import { resolveShape } from './queries';
 import type { Result } from './result';
 import { err as error, ok } from './result';
 import type { Instant } from './temporal';
@@ -266,6 +267,23 @@ function buildWriterStamp(metadata: ShapeMigrationMetadata): PropertyWriterStamp
   });
 }
 
+function validateTargetShape(
+  graph: Graph,
+  toShapeId: ShapeId,
+): Result<void, ShapeMigrationAbortedError> {
+  const resolved = resolveShape(graph, toShapeId);
+  if (!resolved.ok) {
+    return error({ status: 'aborted', errors: [resolved.error.message] });
+  }
+  if (resolved.value.status === 'inactive') {
+    return error({
+      status: 'aborted',
+      errors: [`Target shape '${toShapeId}' is inactive (SHAPE_INACTIVE)`],
+    });
+  }
+  return ok(undefined);
+}
+
 /**
 Builds an isolated Green shadow projection from a Blue `GraphSession` snapshot,
 transforming and validating all entities matching `fromShapeId` into `toShapeId`
@@ -288,6 +306,10 @@ export function projectGreenShadow(
     edges: new Map(snapshot.graph.edges),
     _indexes: undefined,
   };
+  const targetShapeCheck = validateTargetShape(isolatedBaseGraph, migration.toShapeId);
+  if (!targetShapeCheck.ok) {
+    return targetShapeCheck;
+  }
   const writerStamp = buildWriterStamp(metadata);
 
   const nodeOutcome = transformMatchingNodes(
@@ -460,6 +482,10 @@ function applyTailCatchup(
     { ...current.greenGraph, _indexes: undefined },
     tailEvents,
   );
+  const targetShapeCheck = validateTargetShape(merged.graph, migration.toShapeId);
+  if (!targetShapeCheck.ok) {
+    return targetShapeCheck;
+  }
   const plan = collectTailRetransformPlan(
     merged.applied,
     merged.graph,
