@@ -1,9 +1,14 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { brotliCompressSync } from 'node:zlib';
 
 import { type ConfigSchema } from './plugin-config.js';
-import { computeFilesHash } from './wit-codegen.js';
+import {
+  computeFilesHash,
+  isForceBypassRequested,
+  readCachedHash,
+  writeCachedHash,
+} from './wit-codegen.js';
 
 interface PluginManifest {
   readonly name: string;
@@ -29,13 +34,9 @@ interface GraphNode {
   };
 }
 
-interface PackageCache {
-  readonly version: 1;
-  readonly hash: string;
-}
-
 export interface PackagePluginOptions {
   readonly cwd?: string;
+  readonly force?: boolean;
 }
 
 const CACHE_VERSION = 1;
@@ -81,38 +82,6 @@ function hasAllPackageOutputs(cwd: string, config: ConfigSchema): boolean {
   return true;
 }
 
-function readCachedHash(cachePath: string): string | undefined {
-  if (!existsSync(cachePath)) {
-    return undefined;
-  }
-  try {
-    const raw = readFileSync(cachePath, 'utf8');
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      typeof parsed === 'object' &&
-      parsed !== null &&
-      'version' in parsed &&
-      'hash' in parsed &&
-      parsed.version === CACHE_VERSION &&
-      typeof parsed.hash === 'string'
-    ) {
-      return parsed.hash;
-    }
-    return undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function writeCachedHash(cachePath: string, hash: string): void {
-  mkdirSync(dirname(cachePath), { recursive: true });
-  const payload: PackageCache = {
-    version: CACHE_VERSION,
-    hash,
-  };
-  writeFileSync(cachePath, JSON.stringify(payload, null, 2) + '\n', 'utf8');
-}
-
 export function runPackagePlugin(options: PackagePluginOptions = {}): boolean {
   const cwd = options.cwd ?? process.cwd();
   const configPath = resolve(cwd, 'plugins.config.json');
@@ -120,14 +89,18 @@ export function runPackagePlugin(options: PackagePluginOptions = {}): boolean {
   const configContent = readFileSync(configPath, 'utf8');
   const config = JSON.parse(configContent) as ConfigSchema;
 
+  const force = options.force ?? isForceBypassRequested();
   const cachePath = resolve(cwd, CACHE_RELATIVE_PATH);
   const inputFiles = collectPackageInputFiles(cwd, config);
   const currentHash = computeFilesHash(cwd, inputFiles);
-  const cachedHash = readCachedHash(cachePath);
+  const cachedHash = readCachedHash(cachePath, CACHE_VERSION);
 
-  if (cachedHash === currentHash && hasAllPackageOutputs(cwd, config)) {
+  if (!force && cachedHash === currentHash && hasAllPackageOutputs(cwd, config)) {
     console.log(`Plugin packaging cache hit (${currentHash.slice(0, 12)}); skipping packaging.`);
     return false;
+  }
+  if (force) {
+    console.log('Plugin packaging forced; bypassing cache.');
   }
 
   for (const plugin of config.plugins) {

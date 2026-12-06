@@ -13,12 +13,21 @@ interface CodegenCache {
 export interface WitCodegenOptions {
   readonly cwd?: string;
   readonly witPath?: string;
+  readonly force?: boolean;
   readonly runCommandFn?: (cmd: readonly string[]) => Promise<void>;
   readonly bundleFn?: (plugin: PluginConfig, entrypointPath: string, outDir: string) => Promise<void>;
 }
 
 const CACHE_VERSION = 1;
 const CACHE_RELATIVE_PATH = 'src/plugin/types/.wit-codegen-cache.json';
+
+export function isForceBypassRequested(
+  argv: readonly string[] = process.argv,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const forceEnv = env.CANOPY_FORCE_WIT_CODEGEN;
+  return argv.includes('--force') || forceEnv === '1' || forceEnv === 'true';
+}
 
 function normalizePath(pathValue: string): string {
   return pathValue.replaceAll('\\', '/');
@@ -90,9 +99,11 @@ export function collectWitCodegenInputFiles(
 
   const staticInputs = [
     witPath,
+    resolve(cwd, 'package.json'),
     resolve(cwd, 'plugins.config.json'),
     resolve(cwd, 'scripts/plugin-config.ts'),
     resolve(cwd, 'scripts/wit-codegen.ts'),
+    ...config.plugins.map((plugin) => resolve(cwd, plugin.entrypoint)),
   ].filter((absPath) => existsSync(absPath));
 
   const allInputs = [...new Set([...staticInputs, ...pluginFiles])];
@@ -100,7 +111,47 @@ export function collectWitCodegenInputFiles(
   return allInputs;
 }
 
-export function computeFilesHash(cwd: string, filePaths: readonly string[]): string {
+function readPackageVersion(packageJsonPath: string): string | undefined {
+  if (!existsSync(packageJsonPath)) {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      'version' in parsed &&
+      typeof parsed.version === 'string'
+    ) {
+      return parsed.version;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function getToolVersionTokens(cwd: string): readonly string[] {
+  const tokens = [`bun:${Bun.version}`];
+  const jcoCandidates = [
+    resolve(cwd, 'node_modules/@bytecodealliance/jco/package.json'),
+    resolve(cwd, '../../node_modules/@bytecodealliance/jco/package.json'),
+  ];
+  for (const candidate of jcoCandidates) {
+    const version = readPackageVersion(candidate);
+    if (version !== undefined) {
+      tokens.push(`jco:${version}`);
+      break;
+    }
+  }
+  return tokens;
+}
+
+export function computeFilesHash(
+  cwd: string,
+  filePaths: readonly string[],
+  extraTokens: readonly string[] = [],
+): string {
   const hash = createHash('sha256');
   const sorted = [...filePaths].sort((a, b) =>
     normalizePath(relative(cwd, a)).localeCompare(normalizePath(relative(cwd, b))),
@@ -110,6 +161,10 @@ export function computeFilesHash(cwd: string, filePaths: readonly string[]): str
     hash.update(relPath);
     hash.update('\0');
     hash.update(readFileSync(absPath));
+    hash.update('\0');
+  }
+  for (const token of extraTokens) {
+    hash.update(token);
     hash.update('\0');
   }
   return hash.digest('hex');
@@ -135,7 +190,7 @@ export function hasAllWitCodegenOutputs(cwd: string, config: ConfigSchema): bool
   return true;
 }
 
-function readCachedHash(cachePath: string): string | undefined {
+export function readCachedHash(cachePath: string, expectedVersion: number = CACHE_VERSION): string | undefined {
   if (!existsSync(cachePath)) {
     return undefined;
   }
@@ -147,7 +202,7 @@ function readCachedHash(cachePath: string): string | undefined {
       parsed !== null &&
       'version' in parsed &&
       'hash' in parsed &&
-      parsed.version === CACHE_VERSION &&
+      parsed.version === expectedVersion &&
       typeof parsed.hash === 'string'
     ) {
       return parsed.hash;
@@ -158,7 +213,7 @@ function readCachedHash(cachePath: string): string | undefined {
   }
 }
 
-function writeCachedHash(cachePath: string, hash: string): void {
+export function writeCachedHash(cachePath: string, hash: string): void {
   mkdirSync(dirname(cachePath), { recursive: true });
   const payload: CodegenCache = {
     version: CACHE_VERSION,
@@ -217,13 +272,17 @@ export async function runWitCodegen(options: WitCodegenOptions = {}): Promise<bo
     options.witPath ?? resolve(cwd, '../../packages/plugin-host/schema-baselines/plugin.wit');
   const cachePath = resolve(cwd, CACHE_RELATIVE_PATH);
 
+  const force = options.force ?? isForceBypassRequested();
   const inputFiles = collectWitCodegenInputFiles(cwd, unifiedWitPath, config);
-  const currentHash = computeFilesHash(cwd, inputFiles);
-  const cachedHash = readCachedHash(cachePath);
+  const currentHash = computeFilesHash(cwd, inputFiles, getToolVersionTokens(cwd));
+  const cachedHash = readCachedHash(cachePath, CACHE_VERSION);
 
-  if (cachedHash === currentHash && hasAllWitCodegenOutputs(cwd, config)) {
+  if (!force && cachedHash === currentHash && hasAllWitCodegenOutputs(cwd, config)) {
     console.log(`WIT codegen cache hit (${currentHash.slice(0, 12)}); skipping jco codegen.`);
     return false;
+  }
+  if (force) {
+    console.log('WIT codegen forced; bypassing cache.');
   }
 
   const execCommand = options.runCommandFn ?? runCommand;
