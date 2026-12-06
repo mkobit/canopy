@@ -26,8 +26,7 @@ const viewIconName = (viewId: string): string => {
   if (viewId === SYSTEM_IDS.VIEW_BY_TYPE) return 'category';
   if (viewId === SYSTEM_IDS.VIEW_RECENT) return 'history';
   if (viewId.includes('kanban')) return 'view_kanban';
-  if (viewId.includes('depend')) return 'account_tree';
-  return 'table_rows';
+  return viewId.includes('depend') ? 'account_tree' : 'table_rows';
 };
 
 const navLinkClass = ({ isActive }: Readonly<{ isActive: boolean }>) =>

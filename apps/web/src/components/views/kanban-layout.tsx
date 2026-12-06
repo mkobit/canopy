@@ -27,8 +27,7 @@ const readDisplayScalar = (node: Node, key: string): string | undefined => {
   const value = node.properties.get(key);
   if (typeof value === 'string' && value.length > 0) return value;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (Array.isArray(value) && value.length > 0) return value.map(String).join(', ');
-  return undefined;
+  return Array.isArray(value) && value.length > 0 ? value.map(String).join(', ') : undefined;
 };
 
 const resolveGroupKey = (node: Node, groupBy: string): string => {

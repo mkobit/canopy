@@ -2006,12 +2006,9 @@ const parseStoredQueryParameters = (
       createGraphAccessError('VALIDATION_ERROR', `Invalid parametersJson: ${String(parsed.error)}`),
     );
   }
-  if (typeof parsed.value !== 'object' || parsed.value === null || Array.isArray(parsed.value)) {
-    return err(
-      createGraphAccessError('VALIDATION_ERROR', 'parametersJson must decode to a JSON object'),
-    );
-  }
-  return ok(parsed.value as Readonly<Record<string, unknown>>);
+  return typeof parsed.value !== 'object' || parsed.value === null || Array.isArray(parsed.value)
+    ? err(createGraphAccessError('VALIDATION_ERROR', 'parametersJson must decode to a JSON object'))
+    : ok(parsed.value as Readonly<Record<string, unknown>>);
 };
 
 const handleExecuteStoredQuery = async (
