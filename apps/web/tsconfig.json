@@ -12,7 +12,9 @@
       "canopy:graph/draft-session": ["./src/plugin/draft-session-shim.ts"]
     },
     "composite": false,
-    "noEmit": true
+    "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./tsconfig.tsbuildinfo"
   },
   "include": ["src/**/*", "e2e/**/*", ".storybook/**/*", "*.ts"],
   "exclude": []
