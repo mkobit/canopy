@@ -1607,6 +1607,18 @@
           "location": "body"
         },
         {
+          "name": "groupBy",
+          "typeName": "string",
+          "optional": true,
+          "location": "body"
+        },
+        {
+          "name": "displayProperties",
+          "typeName": "string[]",
+          "optional": true,
+          "location": "body"
+        },
+        {
           "name": "isHermetic",
           "typeName": "boolean",
           "optional": false,
@@ -1712,6 +1724,12 @@
           "name": "nodes",
           "typeName": "CanopyV0NodeRecord[]",
           "optional": false,
+          "location": "body"
+        },
+        {
+          "name": "edges",
+          "typeName": "CanopyV0EdgeRecord[]",
+          "optional": true,
           "location": "body"
         }
       ]
@@ -2215,6 +2233,12 @@
         {
           "name": "activationKey",
           "typeName": "string",
+          "optional": true,
+          "location": "body"
+        },
+        {
+          "name": "operations",
+          "typeName": "CanopyV0BatchOperation[]",
           "optional": true,
           "location": "body"
         },

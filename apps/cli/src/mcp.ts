@@ -2,8 +2,10 @@ import { createInterface } from 'node:readline';
 import type { Result } from '@canopy/graph';
 import { asActorId, createHlcClock, err, fromThrowable, ok } from '@canopy/graph';
 import type {
+  CanopyV0ActorProvenance,
   CanopyV0BatchOperation,
   CanopyV0BatchOperationKind,
+  CanopyV0BundleManifestRecord,
   CanopyV0Client,
   CanopyV0EntityCasPrecondition,
   CanopyV0PropertyEntry,
@@ -12,9 +14,13 @@ import type {
   GraphAccessResponse,
 } from '@canopy/graph-access';
 import {
+  BEADS_BUNDLE_MANIFEST,
   CANOPY_V0_BATCH_OPERATION_KIND_VALUES,
   CANOPY_V0_WRITE_CONSISTENCY_MODE_VALUES,
+  claimBeadsIssueCas,
   createGraphAccessError,
+  instantiateBeadsFormulaToMolecule,
+  isBeadsBundleId,
 } from '@canopy/graph-access';
 
 export type McpLineStream = Readonly<{
@@ -58,6 +64,30 @@ const getStringProperty = (value: object, key: string): string | undefined => {
 const getNumberProperty = (value: object, key: string): number | undefined => {
   const field = getProperty(value, key);
   return typeof field === 'number' && Number.isFinite(field) ? field : undefined;
+};
+
+const getBooleanProperty = (value: object, key: string): boolean | undefined => {
+  const field = getProperty(value, key);
+  return typeof field === 'boolean' ? field : undefined;
+};
+
+const parseStringMapProperty = (
+  value: object,
+  key: string,
+): Readonly<Record<string, string>> | undefined => {
+  const field = getProperty(value, key);
+  if (!isObject(field)) return undefined;
+  const entries = Object.entries(field)
+    .filter((entry) => typeof entry[1] === 'string')
+    .map(([entryKey, entryValue]) => [entryKey, entryValue as string] as const);
+  return Object.fromEntries(entries) as Readonly<Record<string, string>>;
+};
+
+const parseStringArrayProperty = (value: object, key: string): readonly string[] => {
+  const field = getProperty(value, key);
+  return Array.isArray(field)
+    ? field.filter((item): item is string => typeof item === 'string')
+    : [];
 };
 
 const isJsonRpcId = (value: unknown): value is JsonRpcId =>
@@ -141,6 +171,78 @@ const MCP_TOOLS = [
         graphId: { type: 'string' },
       },
       required: ['graphId'],
+    },
+  },
+  {
+    name: 'canopy_install_bundle',
+    description: 'Install a graph bundle (such as bundle.beads) into a Canopy graph',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        graphId: { type: 'string' },
+        bundleId: { type: 'string' },
+        name: { type: 'string' },
+        version: { type: 'string' },
+        activationKey: { type: 'string' },
+        principalId: { type: 'string' },
+        actorId: { type: 'string' },
+        deviceId: { type: 'string' },
+      },
+      required: ['graphId', 'bundleId'],
+    },
+  },
+  {
+    name: 'canopy_resolve_view',
+    description: 'Resolve a ViewDefinition or RenderSelector view with nodes and edges',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        graphId: { type: 'string' },
+        viewNodeId: { type: 'string' },
+        targetNodeId: { type: 'string' },
+        targetShapeId: { type: 'string' },
+        queryNodeId: { type: 'string' },
+        context: { type: 'string' },
+        maxDepth: { type: 'integer' },
+      },
+      required: ['graphId'],
+    },
+  },
+  {
+    name: 'canopy_beads_pour',
+    description: 'Instantiate a Beads Formula node into an atomic Molecule subgraph',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        graphId: { type: 'string' },
+        formulaNodeId: { type: 'string' },
+        variables: { type: 'object' },
+        title: { type: 'string' },
+        assignee: { type: 'string' },
+        moleculeId: { type: 'string' },
+        ephemeral: { type: 'boolean' },
+        principalId: { type: 'string' },
+        actorId: { type: 'string' },
+        deviceId: { type: 'string' },
+      },
+      required: ['graphId', 'formulaNodeId'],
+    },
+  },
+  {
+    name: 'canopy_beads_claim',
+    description: 'Atomically claim a Beads Issue node using Entity CAS precondition',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        graphId: { type: 'string' },
+        issueNodeId: { type: 'string' },
+        expectedEntitySeq: { type: 'integer' },
+        force: { type: 'boolean' },
+        principalId: { type: 'string' },
+        actorId: { type: 'string' },
+        deviceId: { type: 'string' },
+      },
+      required: ['graphId', 'issueNodeId'],
     },
   },
 ] as const;
@@ -234,6 +336,137 @@ const toValidationToolError = (message: string): McpToolCallResult => ({
   isError: true,
 });
 
+const buildMcpProvenance = (
+  arguments_: object,
+  defaults: McpServerDefaults,
+): CanopyV0ActorProvenance => {
+  const principalId =
+    getStringProperty(arguments_, 'principalId') ?? defaults.principalId ?? 'principal:mcp';
+  const actorId = getStringProperty(arguments_, 'actorId') ?? defaults.actorId ?? principalId;
+  const deviceId = getStringProperty(arguments_, 'deviceId') ?? defaults.deviceId ?? 'device:mcp';
+  return {
+    principalId,
+    actorId,
+    actorKind: 'agent',
+    deviceId,
+    hlcTimestamp: createHlcClock(asActorId(actorId)).tick(),
+  };
+};
+
+const executeInstallBundleTool = async (
+  client: CanopyV0Client,
+  graphId: string,
+  arguments_: object,
+  defaults: McpServerDefaults,
+): Promise<McpToolCallResult> => {
+  const bundleId = getStringProperty(arguments_, 'bundleId');
+  if (bundleId === undefined) {
+    return toValidationToolError('bundleId is required');
+  }
+  const activationKey = getStringProperty(arguments_, 'activationKey');
+  const bundle: CanopyV0BundleManifestRecord = isBeadsBundleId(bundleId)
+    ? {
+        ...BEADS_BUNDLE_MANIFEST,
+        bundleId,
+        name: getStringProperty(arguments_, 'name') ?? BEADS_BUNDLE_MANIFEST.name,
+        version: getStringProperty(arguments_, 'version') ?? BEADS_BUNDLE_MANIFEST.version,
+      }
+    : {
+        bundleId,
+        name: getStringProperty(arguments_, 'name') ?? bundleId,
+        version: getStringProperty(arguments_, 'version') ?? '1.0.0',
+        shapeIds: parseStringArrayProperty(arguments_, 'shapeIds'),
+        queryNodeIds: parseStringArrayProperty(arguments_, 'queryNodeIds'),
+        viewNodeIds: parseStringArrayProperty(arguments_, 'viewNodeIds'),
+        pluginIds: parseStringArrayProperty(arguments_, 'pluginIds'),
+        activationKeyRequired: getBooleanProperty(arguments_, 'activationKeyRequired') ?? false,
+      };
+  return toToolResult(
+    await client.bundles.installBundle({
+      graphId,
+      bundle,
+      ...(activationKey !== undefined && { activationKey }),
+      provenance: buildMcpProvenance(arguments_, defaults),
+    }),
+  );
+};
+
+const executeResolveViewTool = async (
+  client: CanopyV0Client,
+  graphId: string,
+  arguments_: object,
+): Promise<McpToolCallResult> => {
+  const viewNodeId = getStringProperty(arguments_, 'viewNodeId');
+  const targetNodeId = getStringProperty(arguments_, 'targetNodeId');
+  const targetShapeId = getStringProperty(arguments_, 'targetShapeId');
+  const queryNodeId = getStringProperty(arguments_, 'queryNodeId');
+  const context = getStringProperty(arguments_, 'context');
+  const maxDepth = getNumberProperty(arguments_, 'maxDepth');
+  return toToolResult(
+    await client.views.resolveView({
+      graphId,
+      ...(viewNodeId !== undefined && { viewNodeId }),
+      ...(targetNodeId !== undefined && { targetNodeId }),
+      ...(targetShapeId !== undefined && { targetShapeId }),
+      ...(queryNodeId !== undefined && { queryNodeId }),
+      ...(context !== undefined && { context }),
+      ...(maxDepth !== undefined && { maxDepth }),
+    }),
+  );
+};
+
+const executeBeadsPourTool = async (
+  client: CanopyV0Client,
+  graphId: string,
+  arguments_: object,
+  defaults: McpServerDefaults,
+): Promise<McpToolCallResult> => {
+  const formulaNodeId = getStringProperty(arguments_, 'formulaNodeId');
+  if (formulaNodeId === undefined) {
+    return toValidationToolError('formulaNodeId is required');
+  }
+  const variables = parseStringMapProperty(arguments_, 'variables');
+  const title = getStringProperty(arguments_, 'title');
+  const assignee = getStringProperty(arguments_, 'assignee');
+  const moleculeId = getStringProperty(arguments_, 'moleculeId');
+  const ephemeral = getBooleanProperty(arguments_, 'ephemeral');
+  return toToolResult(
+    await instantiateBeadsFormulaToMolecule(client, {
+      graphId,
+      formulaNodeId,
+      provenance: buildMcpProvenance(arguments_, defaults),
+      ...(variables !== undefined && { variables }),
+      ...(title !== undefined && { title }),
+      ...(assignee !== undefined && { assignee }),
+      ...(moleculeId !== undefined && { moleculeId }),
+      ...(ephemeral !== undefined && { ephemeral }),
+    }),
+  );
+};
+
+const executeBeadsClaimTool = async (
+  client: CanopyV0Client,
+  graphId: string,
+  arguments_: object,
+  defaults: McpServerDefaults,
+): Promise<McpToolCallResult> => {
+  const issueNodeId = getStringProperty(arguments_, 'issueNodeId');
+  if (issueNodeId === undefined) {
+    return toValidationToolError('issueNodeId is required');
+  }
+  const expectedEntitySeq = getNumberProperty(arguments_, 'expectedEntitySeq');
+  const force = getBooleanProperty(arguments_, 'force');
+  return toToolResult(
+    await claimBeadsIssueCas(client, {
+      graphId,
+      issueNodeId,
+      provenance: buildMcpProvenance(arguments_, defaults),
+      ...(expectedEntitySeq !== undefined && { expectedEntitySeq }),
+      ...(force !== undefined && { force }),
+    }),
+  );
+};
+
 const executeToolCall = async (
   client: CanopyV0Client,
   defaults: McpServerDefaults,
@@ -292,21 +525,10 @@ const executeToolCall = async (
           : mode === 'graph-cas'
             ? { mode: 'graph-cas', ...(expectedGraphSeq !== undefined && { expectedGraphSeq }) }
             : { mode: 'unconditional' };
-      const principalId =
-        getStringProperty(arguments_, 'principalId') ?? defaults.principalId ?? 'principal:mcp';
-      const actorId = getStringProperty(arguments_, 'actorId') ?? defaults.actorId ?? principalId;
-      const deviceId =
-        getStringProperty(arguments_, 'deviceId') ?? defaults.deviceId ?? 'device:mcp';
       return toToolResult(
         await client.transactions.commitTransaction({
           graphId,
-          provenance: {
-            principalId,
-            actorId,
-            actorKind: 'agent',
-            deviceId,
-            hlcTimestamp: createHlcClock(asActorId(actorId)).tick(),
-          },
+          provenance: buildMcpProvenance(arguments_, defaults),
           precondition,
           operations: operationsResult.value,
         }),
@@ -314,6 +536,18 @@ const executeToolCall = async (
     }
     case 'canopy_get_schema': {
       return toToolResult(await client.bundles.getSchema({ graphId }));
+    }
+    case 'canopy_install_bundle': {
+      return executeInstallBundleTool(client, graphId, arguments_, defaults);
+    }
+    case 'canopy_resolve_view': {
+      return executeResolveViewTool(client, graphId, arguments_);
+    }
+    case 'canopy_beads_pour': {
+      return executeBeadsPourTool(client, graphId, arguments_, defaults);
+    }
+    case 'canopy_beads_claim': {
+      return executeBeadsClaimTool(client, graphId, arguments_, defaults);
     }
     default: {
       return toValidationToolError(`Unknown tool: ${name}`);

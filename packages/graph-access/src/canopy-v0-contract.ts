@@ -385,6 +385,8 @@ export interface CanopyV0ViewDefinitionRecord {
   readonly bindingKind: CanopyV0ViewBindingKind;
   readonly queryNodeId?: CanopyV0NodeId | undefined;
   readonly rendererPluginRef?: string | undefined;
+  readonly groupBy?: string | undefined;
+  readonly displayProperties?: readonly string[] | undefined;
   readonly isHermetic: boolean;
 }
 
@@ -407,6 +409,7 @@ export interface CanopyV0ResolveViewResponse {
   readonly cycleDetected: boolean;
   readonly leafRenderer: string;
   readonly nodes: readonly CanopyV0NodeRecord[];
+  readonly edges?: readonly CanopyV0EdgeRecord[] | undefined;
 }
 
 export interface CanopyV0GetViewDefinitionRequest {
@@ -519,6 +522,7 @@ export interface CanopyV0InstallBundleRequest {
   readonly graphId: CanopyV0GraphId;
   readonly bundle: CanopyV0BundleManifestRecord;
   readonly activationKey?: string | undefined;
+  readonly operations?: readonly CanopyV0BatchOperation[] | undefined;
   readonly provenance: CanopyV0ActorProvenance;
   readonly precondition?: CanopyV0WritePrecondition | undefined;
 }

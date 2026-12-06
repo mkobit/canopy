@@ -1,6 +1,7 @@
 import type { Result } from '@canopy/graph';
 import { err, fromThrowable, ok } from '@canopy/graph';
 import type { CanopyV0BundleManifestRecord } from '@canopy/graph-access';
+import { BEADS_BUNDLE_MANIFEST, isBeadsBundleId } from '@canopy/graph-access';
 import { Effect, Option } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import {
@@ -57,8 +58,8 @@ const parseBundleManifestJson = (rawJson: string): Result<CanopyV0BundleManifest
   });
 };
 
-export const makeBundleCommand = (plugins: readonly CanopyCliPlugin[]) => {
-  const installCommand = Command.make(
+const makeBundleInstallCommand = (plugins: readonly CanopyCliPlugin[]) =>
+  Command.make(
     'install',
     {
       bundleJson: Flag.optional(Flag.String('bundle-json')).pipe(
@@ -93,18 +94,27 @@ export const makeBundleCommand = (plugins: readonly CanopyCliPlugin[]) => {
 
         const bundleResult: Result<CanopyV0BundleManifestRecord, string> =
           rawBundleJson === undefined
-            ? bundleId === undefined || name === undefined
-              ? err('Provide --bundle-json or both --bundle-id and --name.')
-              : ok({
-                  bundleId,
-                  name,
-                  version: config.version,
-                  shapeIds: config.shapeId,
-                  queryNodeIds: [],
-                  viewNodeIds: [],
-                  pluginIds: [],
-                  activationKeyRequired: false,
-                })
+            ? bundleId === undefined
+              ? err('Provide --bundle-json or --bundle-id.')
+              : name === undefined && isBeadsBundleId(bundleId)
+                ? ok({
+                    ...BEADS_BUNDLE_MANIFEST,
+                    bundleId,
+                  })
+                : name === undefined
+                  ? err(
+                      'Provide --name when --bundle-json is omitted (unless --bundle-id bundle.beads).',
+                    )
+                  : ok({
+                      bundleId,
+                      name,
+                      version: config.version,
+                      shapeIds: config.shapeId,
+                      queryNodeIds: [],
+                      viewNodeIds: [],
+                      pluginIds: [],
+                      activationKeyRequired: false,
+                    })
             : parseBundleManifestJson(rawBundleJson);
 
         if (!bundleResult.ok) {
@@ -132,8 +142,29 @@ export const makeBundleCommand = (plugins: readonly CanopyCliPlugin[]) => {
       }),
   ).pipe(Command.withDescription('Install a bundle into a graph'));
 
-  return Command.make('bundle').pipe(
+const makeBundleListCommand = (plugins: readonly CanopyCliPlugin[]) =>
+  Command.make('list', {}, () =>
+    Effect.gen(function* () {
+      const globals = resolveCliConfig(yield* rootBaseCommand);
+      const client = createCliClient(globals);
+      const graphId = yield* requireGraphId(globals);
+      const result = yield* invokeWithHooks(
+        plugins,
+        'bundle list',
+        unwrapAccessResponse(client.bundles.listBundles({ graphId })),
+      );
+      const summary =
+        result.bundles.length === 0
+          ? 'No bundles installed.'
+          : result.bundles
+              .map((bundle) => `${bundle.bundleId} (${bundle.name} v${bundle.version})`)
+              .join('\n');
+      yield* emitOutput(globals.json, result, summary);
+    }),
+  ).pipe(Command.withDescription('List installed bundles in a graph'));
+
+export const makeBundleCommand = (plugins: readonly CanopyCliPlugin[]) =>
+  Command.make('bundle').pipe(
     Command.withDescription('Manage bundles'),
-    Command.withSubcommands([installCommand]),
+    Command.withSubcommands([makeBundleInstallCommand(plugins), makeBundleListCommand(plugins)]),
   );
-};

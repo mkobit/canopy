@@ -2,7 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { Outlet, useNavigate } from 'react-router-dom';
 import { SideNavBar, NewNodeDialog, WizardDialog, CommandPalette } from '.';
 import { useGraph } from '../context/graph-context';
-import type { PropertyValue, ShapeId } from '@canopy/graph';
+import { SYSTEM_IDS, type PropertyValue, type ShapeId } from '@canopy/graph';
+import { listViewDefinitions } from '@canopy/queries';
 import { withResultAlert } from '../utils/handlers';
 import { showAlert } from '../utils/dialogs';
 import { listAllowedNodeTypes } from '../utils/node-types';
@@ -22,6 +23,30 @@ export const Layout = () => {
     () => (graph ? listAllowedNodeTypes(graph, listNamespaces(graph)) : []),
     [graph],
   );
+
+  const availableViews = useMemo(() => {
+    if (!graph) return [];
+    const systemOrder: ReadonlyMap<string, number> = new Map([
+      [SYSTEM_IDS.VIEW_ALL_NODES, 0],
+      [SYSTEM_IDS.VIEW_BY_TYPE, 1],
+      [SYSTEM_IDS.VIEW_RECENT, 2],
+    ]);
+    return listViewDefinitions(graph)
+      .map((node) => {
+        const nameProperty = node.properties.get('name');
+        return {
+          id: node.id,
+          name: typeof nameProperty === 'string' ? nameProperty : node.id,
+        };
+      })
+      .toSorted((left, right) => {
+        const leftOrder = systemOrder.get(left.id) ?? 100;
+        const rightOrder = systemOrder.get(right.id) ?? 100;
+        return leftOrder === rightOrder
+          ? left.name.localeCompare(right.name)
+          : leftOrder - rightOrder;
+      });
+  }, [graph]);
 
   const handleNewNode = () => {
     if (!graph) {
@@ -59,7 +84,7 @@ export const Layout = () => {
       <SideNavBar
         onNewNode={handleNewNode}
         onLogout={handleLogout}
-        {...(graph === null ? {} : { graphId: graph.id })}
+        {...(graph === null ? {} : { graphId: graph.id, views: availableViews })}
       />
       <NewNodeDialog
         open={isNewNodeOpen}

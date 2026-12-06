@@ -9,7 +9,8 @@ This directory provides the application shell components (`TopAppBar`, `SideNavB
 - `[command-palette.tsx:CommandPalette]` Exported `React.FC` rendering the global search and command palette dialog.
 - `[new-node-dialog.tsx:NewNodeDialogProperties]` Exported interface with `readonly` props: `open`, `nodeTypes`, `onSubmit`, `onCancel`.
 - `[new-node-dialog.tsx:NewNodeDialog]` Exported `React.FC<NewNodeDialogProperties>` rendering a modal `<dialog>` for creating a typed node.
-- `[side-nav-bar.tsx:SideNavBarProperties]` Exported interface with optional `readonly` props: `onNewNode`, `onLogout`, `graphId`.
+- `[side-nav-bar.tsx:SideNavViewEntry]` Exported interface with `readonly` `id` and `name` fields for sidebar view navigation entries.
+- `[side-nav-bar.tsx:SideNavBarProperties]` Exported interface with optional `readonly` props: `onNewNode`, `onLogout`, `graphId`, `views`.
 - `[side-nav-bar.tsx:SideNavBar]` Exported `React.FC<SideNavBarProperties>` rendering the fixed left navigation sidebar.
 - `[top-app-bar.tsx:TopAppBarProperties]` Exported interface with optional `readonly` prop: `onRunQuery`.
 - `[top-app-bar.tsx:TopAppBar]` Exported `React.FC<TopAppBarProperties>` rendering the sticky top bar with query input.
@@ -21,7 +22,7 @@ This directory provides the application shell components (`TopAppBar`, `SideNavB
 - `[command-palette.tsx:useKeyboardNav]` `ArrowDown`/`ArrowUp` wrap `selectedIndex` modulo `filteredCount` (or reset to 0 when `filteredCount` is 0); `Escape` closes the palette; `Enter` triggers `handleConfirm`.
 - `[new-node-dialog.tsx:hasRequiredMissing]` Create button is disabled unless `selectedType` exists and every required property passes `!isEmpty` (non-boolean/non-number values cannot be `null`, `undefined`, empty string, or empty array).
 - `[new-node-dialog.tsx:useNewNodeDialogState]` Opening the dialog initializes `selectedTypeId` to `nodeTypes[0]?.id ?? null` and resets values via `initialValuesFor`; changing type resets values to that type's defaults.
-- `[side-nav-bar.tsx:SideNavBar]` Schema and Views links (`SYSTEM_IDS.VIEW_ALL_NODES`, `VIEW_BY_TYPE`, `VIEW_RECENT`) render only when `graphId !== undefined`; Plugins section renders only when `graphId !== undefined && menuItems.length > 0`.
+- `[side-nav-bar.tsx:SideNavBar]` Schema and Views links render when `graphId !== undefined` (using `views` when supplied, otherwise defaulting to `SYSTEM_IDS.VIEW_ALL_NODES`, `VIEW_BY_TYPE`, `VIEW_RECENT`); Plugins section renders only when `graphId !== undefined && menuItems.length > 0`.
 - `[wizard-dialog.tsx:WizardDialog]` Renders `null` when `activeWizard` is falsy; Submit button is disabled when `isFormInvalid()` detects a required non-boolean field that is `undefined`, `null`, whitespace-only string, or `NaN` for `kind === 'number'`.
 - `[wizard-dialog.tsx:WizardDialog]` Opening a closed dialog initializes `formValues` with `getInitialValues`, whereas step transitions while already open merge new defaults while preserving existing `formValues` via `updateDefaultValues`.
 

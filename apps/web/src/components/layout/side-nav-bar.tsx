@@ -4,11 +4,31 @@ import { SYSTEM_IDS } from '@canopy/graph';
 import type { GraphId } from '@canopy/graph';
 import { usePlugin } from '../../context/plugin-context';
 
+export interface SideNavViewEntry {
+  readonly id: string;
+  readonly name: string;
+}
+
 export interface SideNavBarProperties {
   readonly onNewNode?: () => unknown;
   readonly onLogout?: () => unknown;
   readonly graphId?: GraphId;
+  readonly views?: readonly SideNavViewEntry[];
 }
+
+const DEFAULT_SYSTEM_VIEWS: readonly SideNavViewEntry[] = [
+  { id: SYSTEM_IDS.VIEW_ALL_NODES, name: 'All Nodes' },
+  { id: SYSTEM_IDS.VIEW_BY_TYPE, name: 'By Type' },
+  { id: SYSTEM_IDS.VIEW_RECENT, name: 'Recent' },
+];
+
+const viewIconName = (viewId: string): string => {
+  if (viewId === SYSTEM_IDS.VIEW_BY_TYPE) return 'category';
+  if (viewId === SYSTEM_IDS.VIEW_RECENT) return 'history';
+  if (viewId.includes('kanban')) return 'view_kanban';
+  if (viewId.includes('depend')) return 'account_tree';
+  return 'table_rows';
+};
 
 const navLinkClass = ({ isActive }: Readonly<{ isActive: boolean }>) =>
   `flex items-center gap-3 py-3 px-4 transition-all duration-200 ${
@@ -17,13 +37,66 @@ const navLinkClass = ({ isActive }: Readonly<{ isActive: boolean }>) =>
       : 'text-[#d9e6fd]/40 hover:bg-[#121a25]/50 hover:text-[#d9e6fd] hover:translate-x-1'
   }`;
 
-// eslint-disable-next-line max-lines-per-function
-export const SideNavBar: React.FC<SideNavBarProperties> = ({ onNewNode, onLogout, graphId }) => {
-  const { menuItems, startWizard } = usePlugin();
+const SideNavViewsSection: React.FC<
+  Readonly<{ graphId: GraphId; views: readonly SideNavViewEntry[] }>
+> = ({ graphId, views }) => (
+  <div className="mt-6">
+    <p className="text-[10px] text-on-surface-variant px-4 mb-2 tracking-widest">Views</p>
+    <nav className="space-y-1">
+      {views.map((view) => {
+        const icon = viewIconName(view.id);
+        return (
+          <NavLink key={view.id} to={`/graph/${graphId}/view/${view.id}`} className={navLinkClass}>
+            <span className="material-symbols-outlined" data-icon={icon}>
+              {icon}
+            </span>
+            <span>{view.name}</span>
+          </NavLink>
+        );
+      })}
+    </nav>
+  </div>
+);
+
+const SideNavPluginsSection: React.FC<
+  Readonly<{
+    menuItems: readonly Readonly<{ label: string; command: string }>[];
+    onStartWizard: (command: string) => unknown;
+  }>
+> = ({ menuItems, onStartWizard }) => (
+  <div className="mt-6">
+    <p className="text-[10px] text-on-surface-variant px-4 mb-2 tracking-widest">Plugins</p>
+    <nav className="space-y-1">
+      {menuItems.map((item) => (
+        <button
+          key={item.command}
+          onClick={() => {
+            void onStartWizard(item.command);
+          }}
+          className="w-full flex items-center gap-3 text-[#d9e6fd]/40 py-3 px-4 hover:bg-[#121a25]/50 hover:text-[#d9e6fd] hover:translate-x-1 transition-all duration-200 cursor-pointer"
+        >
+          <span className="material-symbols-outlined" data-icon="extension">
+            extension
+          </span>
+          <span>{item.label}</span>
+        </button>
+      ))}
+    </nav>
+  </div>
+);
+
+export const SideNavBar: React.FC<SideNavBarProperties> = ({
+  onNewNode,
+  onLogout,
+  graphId,
+  views,
+}) => {
+  const { menuItems = [], startWizard } = usePlugin();
+  const displayViews = views && views.length > 0 ? views : DEFAULT_SYSTEM_VIEWS;
 
   return (
     <aside className="flex flex-col fixed left-0 top-0 h-full z-40 bg-[#0a0e14] border-r border-[#1a2637]/15 font-display text-xs uppercase tracking-wider w-64">
-      <div className="p-6">
+      <div className="p-6 overflow-y-auto flex-1">
         <div className="flex items-center gap-3 mb-8">
           <div className="w-8 h-8 bg-primary-container flex items-center justify-center rounded-lg">
             <span className="material-symbols-outlined text-primary" data-icon="hub">
@@ -72,61 +145,10 @@ export const SideNavBar: React.FC<SideNavBarProperties> = ({ onNewNode, onLogout
           </div>
         )}
 
-        {graphId !== undefined && (
-          <div className="mt-6">
-            <p className="text-[10px] text-on-surface-variant px-4 mb-2 tracking-widest">Views</p>
-            <nav className="space-y-1">
-              <NavLink
-                to={`/graph/${graphId}/view/${SYSTEM_IDS.VIEW_ALL_NODES}`}
-                className={navLinkClass}
-              >
-                <span className="material-symbols-outlined" data-icon="table_rows">
-                  table_rows
-                </span>
-                <span>All Nodes</span>
-              </NavLink>
-              <NavLink
-                to={`/graph/${graphId}/view/${SYSTEM_IDS.VIEW_BY_TYPE}`}
-                className={navLinkClass}
-              >
-                <span className="material-symbols-outlined" data-icon="category">
-                  category
-                </span>
-                <span>By Type</span>
-              </NavLink>
-              <NavLink
-                to={`/graph/${graphId}/view/${SYSTEM_IDS.VIEW_RECENT}`}
-                className={navLinkClass}
-              >
-                <span className="material-symbols-outlined" data-icon="history">
-                  history
-                </span>
-                <span>Recent</span>
-              </NavLink>
-            </nav>
-          </div>
-        )}
+        {graphId !== undefined && <SideNavViewsSection graphId={graphId} views={displayViews} />}
 
         {graphId !== undefined && menuItems.length > 0 && (
-          <div className="mt-6">
-            <p className="text-[10px] text-on-surface-variant px-4 mb-2 tracking-widest">Plugins</p>
-            <nav className="space-y-1">
-              {menuItems.map((item) => (
-                <button
-                  key={item.command}
-                  onClick={() => {
-                    void startWizard(item.command);
-                  }}
-                  className="w-full flex items-center gap-3 text-[#d9e6fd]/40 py-3 px-4 hover:bg-[#121a25]/50 hover:text-[#d9e6fd] hover:translate-x-1 transition-all duration-200 cursor-pointer"
-                >
-                  <span className="material-symbols-outlined" data-icon="extension">
-                    extension
-                  </span>
-                  <span>{item.label}</span>
-                </button>
-              ))}
-            </nav>
-          </div>
+          <SideNavPluginsSection menuItems={menuItems} onStartWizard={startWizard} />
         )}
       </div>
       <div className="mt-auto p-6 border-t border-outline-variant/10">

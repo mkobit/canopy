@@ -466,6 +466,8 @@ namespace Canopy.V0 {
       bindingKind: CanopyV0ViewBindingKind;
       queryNodeId?: NodeId;
       rendererPluginRef?: string;
+      groupBy?: string;
+      displayProperties?: string[];
       isHermetic: boolean;
     }
 
@@ -488,6 +490,7 @@ namespace Canopy.V0 {
       cycleDetected: boolean;
       leafRenderer: string;
       nodes: CanopyV0NodeRecord[];
+      edges?: CanopyV0EdgeRecord[];
     }
 
     model CanopyV0GetViewDefinitionRequest {
@@ -615,6 +618,7 @@ namespace Canopy.V0 {
       @path graphId: GraphId;
       bundle: CanopyV0BundleManifestRecord;
       activationKey?: string;
+      operations?: CanopyV0BatchOperation[];
       provenance: CanopyV0ActorProvenance;
       precondition?: CanopyV0WritePrecondition;
     }

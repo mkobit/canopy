@@ -12,6 +12,9 @@ export { BlockEditor } from './editor/block-editor';
 export { TableLayout } from './views/table-layout';
 export { ListLayout } from './views/list-layout';
 export { CardsLayout } from './views/cards-layout';
+export { KanbanLayout } from './views/kanban-layout';
+export { DependencyLayout } from './views/dependency-layout';
+export { BeadsWorkflowPanel } from './views/beads-workflow-panel';
 
 // Explorer
 export { SideNavBar } from './layout/side-nav-bar';
