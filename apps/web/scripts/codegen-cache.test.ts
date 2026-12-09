@@ -5,7 +5,12 @@ import { dirname, join, resolve } from 'node:path';
 
 import { type PluginConfig } from './plugin-config.js';
 import { runPackagePlugin } from './package-plugin.js';
-import { collectWitCodegenInputFiles, computeFilesHash, runWitCodegen } from './wit-codegen.js';
+import {
+  collectWitCodegenInputFiles,
+  computeFilesHash,
+  isForceBypassRequested,
+  runWitCodegen,
+} from './wit-codegen.js';
 
 interface TestFixture {
   readonly rootDir: string;
@@ -211,5 +216,60 @@ describe('codegen:wit content-hash caching', () => {
 
     expect(filesAfter).toEqual(filesBefore);
     expect(hashAfter).toBe(hashBefore);
+  });
+
+  test('bypasses cache when force is true for codegen and packaging', async () => {
+    const { rootDir, witPath } = createFixture();
+    const executedCommands: string[][] = [];
+    const callbacks = createFakeCodegenCallbacks(rootDir, executedCommands);
+
+    await runWitCodegen({ cwd: rootDir, witPath, ...callbacks });
+    runPackagePlugin({ cwd: rootDir });
+
+    executedCommands.length = 0;
+    const forcedCodegen = await runWitCodegen({ cwd: rootDir, witPath, force: true, ...callbacks });
+    expect(forcedCodegen).toBe(true);
+    expect(executedCommands.length).toBe(3);
+
+    const forcedPackage = runPackagePlugin({ cwd: rootDir, force: true });
+    expect(forcedPackage).toBe(true);
+  });
+
+  test('detects --force CLI flag and CANOPY_FORCE_WIT_CODEGEN env var', () => {
+    expect(isForceBypassRequested(['bun', 'wit-codegen.ts'], {})).toBe(false);
+    expect(isForceBypassRequested(['bun', 'wit-codegen.ts', '--force'], {})).toBe(true);
+    expect(isForceBypassRequested(['bun', 'wit-codegen.ts'], { CANOPY_FORCE_WIT_CODEGEN: '1' })).toBe(
+      true,
+    );
+    expect(
+      isForceBypassRequested(['bun', 'wit-codegen.ts'], { CANOPY_FORCE_WIT_CODEGEN: 'true' }),
+    ).toBe(true);
+    expect(
+      isForceBypassRequested(['bun', 'wit-codegen.ts'], { CANOPY_FORCE_WIT_CODEGEN: '0' }),
+    ).toBe(false);
+  });
+
+  test('invalidates cache when package.json or tool version inputs change', async () => {
+    const { rootDir, witPath } = createFixture();
+    writeFileSync(
+      resolve(rootDir, 'package.json'),
+      JSON.stringify({ name: 'web-test', devDependencies: { '@bytecodealliance/jco': '^1.42.0' } }),
+      'utf8',
+    );
+    const executedCommands: string[][] = [];
+    const callbacks = createFakeCodegenCallbacks(rootDir, executedCommands);
+
+    await runWitCodegen({ cwd: rootDir, witPath, ...callbacks });
+    executedCommands.length = 0;
+
+    writeFileSync(
+      resolve(rootDir, 'package.json'),
+      JSON.stringify({ name: 'web-test', devDependencies: { '@bytecodealliance/jco': '^1.43.0' } }),
+      'utf8',
+    );
+
+    const rebuilt = await runWitCodegen({ cwd: rootDir, witPath, ...callbacks });
+    expect(rebuilt).toBe(true);
+    expect(executedCommands.length).toBe(3);
   });
 });
