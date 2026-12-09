@@ -38,10 +38,5 @@ When an advisory cannot be resolved immediately without violating `minimumReleas
 
 Current baseline allowlisted advisories in `.github/workflows/security-audit.yml` (tracked for upstream/dev-dependency upgrades):
 
-- `brace-expansion` (`GHSA-6j4f-fj2g-mc7p`, `GHSA-mh99-v99m-4gvg`, `GHSA-qhr7-859c-m2p7`, `GHSA-rgw5-rvv9-x895`): transitive devDependency via `eslint`, `typescript-eslint`, `@bytecodealliance/jco`, and `@storybook/react-vite`.
-- `browserslist` (`GHSA-73wf-gq98-2v4g`, `GHSA-c83g-rgw3-j3cx`): transitive devDependency via `eslint-plugin-unicorn`, `eslint-plugin-react-hooks`, `autoprefixer`, and `@storybook/react`.
-- `cross-spawn` (`GHSA-ghv9-86vm-4v8m`, `GHSA-m6qr-m48x-3xhh`): transitive devDependency via `eslint` (Windows batch/argument injection).
 - `deepmerge-ts` (`GHSA-ggr8-5vv4-36mx`): transitive devDependency via `eslint-plugin-functional`.
-- `dompurify` (`GHSA-hrxw-jjj6-2g2j`): `@canopy/web` dependency; awaiting patched `>=3.5.0` release.
-- `tar` (`GHSA-25mm-r35j-6hgm`, `GHSA-3wwj-8j6r-q339`, `GHSA-4pf9-5fpx-xmr6`, `GHSA-6wwr-g865-f46r`, `GHSA-72fp-85cc-g945`, `GHSA-7c32-79xj-j3jp`, `GHSA-98v3-7xjr-fg83`, `GHSA-9hmx-4f52-v64x`, `GHSA-ffhw-4r4q-5cwv`, `GHSA-gvrf-jx37-rjv5`, `GHSA-hqgx-p3r3-2cfg`, `GHSA-jmj2-9c5q-vw73`, `GHSA-mhqm-9wj8-w7r4`, `GHSA-mpg7-vg3p-wc3m`, `GHSA-qv2w-fc3h-pm27`, `GHSA-rgjp-p5j7-w36x`, `GHSA-wpwg-r92p-fjjh`, `GHSA-xm6h-2993-3ch9`): transitive devDependency via `@bytecodealliance/jco` -> `@bytecodealliance/weval`.
-- `ws` (`GHSA-37g9-w4hg-h9qr`): transitive dependency via `happy-dom`, `storybook`, and `@effect/platform-node-shared`.
+- `tar` (`GHSA-25mm-r35j-6hgm`, `GHSA-343g-5v7x-x325`, `GHSA-3wwj-8j6r-q339`, `GHSA-4pf9-5fpx-xmr6`, `GHSA-5qxq-cgm8-6j7r`, `GHSA-6wwr-g865-f46r`, `GHSA-72fp-85cc-g945`, `GHSA-7c32-79xj-j3jp`, `GHSA-9239-v992-p74f`, `GHSA-98v3-7xjr-fg83`, `GHSA-9hmx-4f52-v64x`, `GHSA-ffhw-4r4q-5cwv`, `GHSA-gvrf-jx37-rjv5`, `GHSA-hqgx-p3r3-2cfg`, `GHSA-jmj2-9c5q-vw73`, `GHSA-mhqm-9wj8-w7r4`, `GHSA-mpg7-vg3p-wc3m`, `GHSA-qv2w-fc3h-pm27`, `GHSA-rgjp-p5j7-w36x`, `GHSA-wpwg-r92p-fjjh`, `GHSA-xm6h-2993-3ch9`): transitive devDependency via `@bytecodealliance/jco` -> `@bytecodealliance/weval` (tracked in `canopy-cee`).
