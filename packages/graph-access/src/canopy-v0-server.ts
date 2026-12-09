@@ -65,9 +65,11 @@ import {
 } from '@canopy/graph';
 import {
   executeQuery as executeQueryEngine,
+  executeStoredQuery as executeStoredQueryEngine,
   getQueryDefinition,
   type QueryStep,
 } from '@canopy/queries';
+import { BEADS_BUNDLE_MANIFEST, buildBeadsBundleOperations, isBeadsBundleId } from './beads-bundle';
 import type {
   CanopyV0ActorProvenance,
   CanopyV0BatchOperation,
@@ -1005,6 +1007,11 @@ const extractViewDefinitionRecord = (node: Node): CanopyV0ViewDefinitionRecord =
   const layoutValue = node.properties.get('layout');
   const queryReference = node.properties.get('queryRef');
   const rendererReference = node.properties.get('rendererPluginRef');
+  const groupByProperty = node.properties.get('groupBy');
+  const displayProperty = node.properties.get('displayProperties');
+  const displayProperties = Array.isArray(displayProperty)
+    ? displayProperty.filter((item): item is string => typeof item === 'string')
+    : undefined;
   const isHermeticProperty = node.properties.get('isHermetic');
 
   return {
@@ -1014,6 +1021,8 @@ const extractViewDefinitionRecord = (node: Node): CanopyV0ViewDefinitionRecord =
     bindingKind: parseViewBindingKind(node.properties.get('bindingKind'), queryReference),
     ...(typeof queryReference === 'string' && { queryNodeId: queryReference }),
     ...(typeof rendererReference === 'string' && { rendererPluginRef: rendererReference }),
+    ...(typeof groupByProperty === 'string' && { groupBy: groupByProperty }),
+    ...(displayProperties !== undefined && { displayProperties }),
     isHermetic: isHermeticProperty !== false,
   };
 };
@@ -1032,10 +1041,16 @@ const resolveCandidateViewNode = (
       : readModel.resolveRenderSelector(asNodeId(request.targetNodeId), context);
   if (nodeSelector) return nodeSelector;
 
-  const shapeSelector =
-    request.targetShapeId === undefined
+  const resolvedTargetShapeId =
+    request.targetShapeId ??
+    (request.targetNodeId === undefined
       ? undefined
-      : readModel.resolveRenderSelector(asShapeId(request.targetShapeId), context);
+      : graph.nodes.get(asNodeId(request.targetNodeId))?.shape);
+
+  const shapeSelector =
+    resolvedTargetShapeId === undefined
+      ? undefined
+      : readModel.resolveRenderSelector(asShapeId(resolvedTargetShapeId), context);
   if (shapeSelector) return shapeSelector;
 
   const querySelector =
@@ -1051,9 +1066,9 @@ const resolveCandidateViewNode = (
   if (overrideView) return overrideView;
 
   const defaultShapeView =
-    request.targetShapeId === undefined
+    resolvedTargetShapeId === undefined
       ? undefined
-      : indexes.defaultViews.get(asShapeId(request.targetShapeId));
+      : indexes.defaultViews.get(asShapeId(resolvedTargetShapeId));
   return defaultShapeView ?? graph.nodes.get(SYSTEM_IDS.VIEW_ALL_NODES);
 };
 
@@ -1979,11 +1994,30 @@ const handleTraverseGraph = async (
     : traversal;
 };
 
+const parseStoredQueryParameters = (
+  parametersJson: string | undefined,
+): GraphAccessResponse<Readonly<Record<string, unknown>>> => {
+  if (parametersJson === undefined || parametersJson.trim().length === 0) {
+    return ok({});
+  }
+  const parsed = fromThrowable(() => JSON.parse(parametersJson) as unknown);
+  if (!parsed.ok) {
+    return err(
+      createGraphAccessError('VALIDATION_ERROR', `Invalid parametersJson: ${String(parsed.error)}`),
+    );
+  }
+  return typeof parsed.value !== 'object' || parsed.value === null || Array.isArray(parsed.value)
+    ? err(createGraphAccessError('VALIDATION_ERROR', 'parametersJson must decode to a JSON object'))
+    : ok(parsed.value as Readonly<Record<string, unknown>>);
+};
+
 const handleExecuteStoredQuery = async (
   registry: GraphRegistryStore,
   request: CanopyV0ExecuteStoredQueryRequest,
   options?: CanopyV0HandlerOptions,
 ) => {
+  const parametersResult = parseStoredQueryParameters(request.parametersJson);
+  if (!parametersResult.ok) return parametersResult;
   const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
   if (!stateResult.ok) return stateResult;
   const consistent = await resolveConsistentGraph(
@@ -1996,7 +2030,11 @@ const handleExecuteStoredQuery = async (
   if (!queryDefinition.ok) {
     return err(createGraphAccessError('NOT_FOUND', queryDefinition.error.message));
   }
-  const executed = executeQueryEngine(consistent.value.graph, queryDefinition.value);
+  const executed = executeStoredQueryEngine(
+    consistent.value.graph,
+    asNodeId(request.queryNodeId),
+    parametersResult.value,
+  );
   return executed.ok
     ? ok({
         graphId: request.graphId,
@@ -2090,64 +2128,78 @@ const createQueriesHandlers = (
   getHistorySnapshot: (request) => handleGetHistorySnapshot(registry, request),
 });
 
+const collectDisplayedEdges = (
+  graph: Graph,
+  nodes: readonly CanopyV0NodeRecord[],
+  entitySeqs: ReadonlyMap<string, number>,
+): readonly CanopyV0EdgeRecord[] => {
+  const displayedNodeIds = new Set(nodes.map((node) => node.nodeId));
+  return [...graph.edges.values()]
+    .filter((edge) => displayedNodeIds.has(edge.source) && displayedNodeIds.has(edge.target))
+    .map((edge) => toEdgeRecord(edge, entitySeqs));
+};
+
+const handleResolveView = async (
+  registry: GraphRegistryStore,
+  request: CanopyV0ResolveViewRequest,
+  options?: CanopyV0HandlerOptions,
+) => {
+  const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
+  if (!stateResult.ok) return stateResult;
+  const consistent = await resolveConsistentGraph(
+    stateResult.value,
+    request.consistency,
+    options?.signal,
+  );
+  if (!consistent.ok) return consistent;
+  const graph = consistent.value.graph;
+  const context = request.context ?? 'default';
+  const readModel = createIndexedReadModel(graph);
+
+  const entryViewNode =
+    request.viewNodeId === undefined
+      ? resolveCandidateViewNode(graph, readModel, request)
+      : (() => {
+          const directViewNode = graph.nodes.get(asNodeId(request.viewNodeId));
+          return directViewNode?.shape === SYSTEM_IDS.VIEW_DEFINITION ? directViewNode : undefined;
+        })();
+  if (!entryViewNode) {
+    return err(
+      createGraphAccessError(
+        'NOT_FOUND',
+        request.viewNodeId === undefined
+          ? 'No matching ViewDefinition found'
+          : `ViewDefinition not found: ${request.viewNodeId}`,
+      ),
+    );
+  }
+
+  const chain = followViewChain(graph, readModel, {
+    currentViewId: entryViewNode.id,
+    context,
+    visitedViewIds: [],
+    visitedNodeIds: new Set(),
+    depth: 0,
+    maxDepth: request.maxDepth ?? DEFAULT_MAX_VIEW_DEPTH,
+  });
+  const terminalNode = graph.nodes.get(asNodeId(chain.terminalViewId)) ?? entryViewNode;
+  const viewRecord = extractViewDefinitionRecord(terminalNode);
+  const nodes = resolveViewNodesForDisplay(graph, viewRecord, request, consistent.value.entitySeqs);
+  return ok({
+    graphId: request.graphId,
+    appliedCommitSeq: consistent.value.commitSeq,
+    view: viewRecord,
+    resolvedPathViewIds: chain.visitedPath,
+    cycleDetected: chain.cycleDetected,
+    leafRenderer: viewRecord.rendererPluginRef ?? viewRecord.layout,
+    nodes,
+    edges: collectDisplayedEdges(graph, nodes, consistent.value.entitySeqs),
+  });
+};
+
 const createViewsHandlers = (registry: GraphRegistryStore): CanopyV0ServiceHandlers['views'] => ({
-  resolveView: async (request: CanopyV0ResolveViewRequest, options?: CanopyV0HandlerOptions) => {
-    const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
-    if (!stateResult.ok) return stateResult;
-    const consistent = await resolveConsistentGraph(
-      stateResult.value,
-      request.consistency,
-      options?.signal,
-    );
-    if (!consistent.ok) return consistent;
-    const graph = consistent.value.graph;
-    const context = request.context ?? 'default';
-    const readModel = createIndexedReadModel(graph);
-
-    const entryViewNode = (() => {
-      if (request.viewNodeId !== undefined) {
-        const directViewNode = graph.nodes.get(asNodeId(request.viewNodeId));
-        return directViewNode?.shape === SYSTEM_IDS.VIEW_DEFINITION ? directViewNode : undefined;
-      }
-      return resolveCandidateViewNode(graph, readModel, request);
-    })();
-    if (!entryViewNode) {
-      return err(
-        createGraphAccessError(
-          'NOT_FOUND',
-          request.viewNodeId === undefined
-            ? 'No matching ViewDefinition found'
-            : `ViewDefinition not found: ${request.viewNodeId}`,
-        ),
-      );
-    }
-
-    const chain = followViewChain(graph, readModel, {
-      currentViewId: entryViewNode.id,
-      context,
-      visitedViewIds: [],
-      visitedNodeIds: new Set(),
-      depth: 0,
-      maxDepth: request.maxDepth ?? DEFAULT_MAX_VIEW_DEPTH,
-    });
-    const terminalNode = graph.nodes.get(asNodeId(chain.terminalViewId)) ?? entryViewNode;
-    const viewRecord = extractViewDefinitionRecord(terminalNode);
-    const nodes = resolveViewNodesForDisplay(
-      graph,
-      viewRecord,
-      request,
-      consistent.value.entitySeqs,
-    );
-    return ok({
-      graphId: request.graphId,
-      appliedCommitSeq: consistent.value.commitSeq,
-      view: viewRecord,
-      resolvedPathViewIds: chain.visitedPath,
-      cycleDetected: chain.cycleDetected,
-      leafRenderer: viewRecord.rendererPluginRef ?? viewRecord.layout,
-      nodes,
-    });
-  },
+  resolveView: (request: CanopyV0ResolveViewRequest, options?: CanopyV0HandlerOptions) =>
+    handleResolveView(registry, request, options),
   getViewDefinition: async (
     request: CanopyV0GetViewDefinitionRequest,
     options?: CanopyV0HandlerOptions,
@@ -2189,6 +2241,90 @@ const createViewsHandlers = (registry: GraphRegistryStore): CanopyV0ServiceHandl
   },
 });
 
+const resolveEffectiveBundleManifest = (
+  bundle: CanopyV0BundleManifestRecord,
+): CanopyV0BundleManifestRecord =>
+  isBeadsBundleId(bundle.bundleId)
+    ? {
+        bundleId: bundle.bundleId,
+        name: bundle.name.length > 0 ? bundle.name : BEADS_BUNDLE_MANIFEST.name,
+        version: bundle.version.length > 0 ? bundle.version : BEADS_BUNDLE_MANIFEST.version,
+        shapeIds: bundle.shapeIds.length > 0 ? bundle.shapeIds : BEADS_BUNDLE_MANIFEST.shapeIds,
+        queryNodeIds:
+          bundle.queryNodeIds.length > 0 ? bundle.queryNodeIds : BEADS_BUNDLE_MANIFEST.queryNodeIds,
+        viewNodeIds:
+          bundle.viewNodeIds.length > 0 ? bundle.viewNodeIds : BEADS_BUNDLE_MANIFEST.viewNodeIds,
+        pluginIds: bundle.pluginIds.length > 0 ? bundle.pluginIds : BEADS_BUNDLE_MANIFEST.pluginIds,
+        activationKeyRequired: bundle.activationKeyRequired,
+      }
+    : bundle;
+
+const resolveBundleProvisioning = (
+  request: CanopyV0InstallBundleRequest,
+  currentGraph: Graph,
+): Readonly<{
+  operations: readonly CanopyV0BatchOperation[];
+  nodeIds: readonly string[];
+  manifest: CanopyV0BundleManifestRecord;
+}> => {
+  const manifest = resolveEffectiveBundleManifest(request.bundle);
+  if (request.operations !== undefined) {
+    const nodeIds = request.operations
+      .filter(
+        (operation): operation is CanopyV0BatchOperation & Readonly<{ entityId: string }> =>
+          operation.kind === 'create-node' && typeof operation.entityId === 'string',
+      )
+      .map((operation) => operation.entityId);
+    return { operations: request.operations, nodeIds, manifest };
+  }
+  if (isBeadsBundleId(request.bundle.bundleId)) {
+    const provisioned = buildBeadsBundleOperations(currentGraph);
+    return { operations: provisioned.operations, nodeIds: provisioned.nodeIds, manifest };
+  }
+  return { operations: [], nodeIds: [], manifest };
+};
+
+const extractInstalledBundlesFromGraph = (
+  graph: Graph,
+  inMemoryBundles: readonly CanopyV0BundleManifestRecord[],
+): readonly CanopyV0BundleManifestRecord[] => {
+  const persistedEntries = [...graph.nodes.values()]
+    .filter((node) => node.shape === SYSTEM_IDS.BUNDLE)
+    .flatMap((node): readonly (readonly [string, CanopyV0BundleManifestRecord])[] => {
+      const manifestRaw = node.properties.get('manifestJson');
+      if (typeof manifestRaw === 'string') {
+        const parsed = fromThrowable(() => JSON.parse(manifestRaw) as CanopyV0BundleManifestRecord);
+        if (parsed.ok && typeof parsed.value.bundleId === 'string') {
+          return [[parsed.value.bundleId, resolveEffectiveBundleManifest(parsed.value)]];
+        }
+      }
+      const bundleIdProperty = node.properties.get('bundleId');
+      const nameProperty = node.properties.get('name');
+      const versionProperty = node.properties.get('version');
+      if (typeof bundleIdProperty !== 'string') return [];
+      const fallback: CanopyV0BundleManifestRecord = resolveEffectiveBundleManifest({
+        bundleId: bundleIdProperty,
+        name: typeof nameProperty === 'string' ? nameProperty : bundleIdProperty,
+        version: typeof versionProperty === 'string' ? versionProperty : '0.0.0',
+        shapeIds: [],
+        queryNodeIds: [],
+        viewNodeIds: [],
+        pluginIds: [],
+        activationKeyRequired: false,
+      });
+      return [[fallback.bundleId, fallback]];
+    });
+
+  const combined = new Map<string, CanopyV0BundleManifestRecord>([
+    ...persistedEntries,
+    ...inMemoryBundles.map((entry): readonly [string, CanopyV0BundleManifestRecord] => [
+      entry.bundleId,
+      entry,
+    ]),
+  ]);
+  return [...combined.values()];
+};
+
 const handleInstallBundle = (registry: GraphRegistryStore, request: CanopyV0InstallBundleRequest) =>
   registry.withGraphWriteLock(request.graphId, async () => {
     const stateResult = getManagedGraphFromRegistry(registry, request.graphId);
@@ -2205,14 +2341,17 @@ const handleInstallBundle = (registry: GraphRegistryStore, request: CanopyV0Inst
       );
     }
     const currentGraph = currentGraphOf(stateResult.value);
+    const provisioned = resolveBundleProvisioning(request, currentGraph);
     const installedNodeId = asNodeId(`bundle:${request.bundle.bundleId}`);
+    const manifestJson = JSON.stringify(provisioned.manifest);
     const bundleOperation: CanopyV0BatchOperation = currentGraph.nodes.has(installedNodeId)
       ? {
           kind: 'update-node-properties',
           entityId: installedNodeId,
           properties: [
-            { key: 'name', valueJson: JSON.stringify(request.bundle.name) },
-            { key: 'version', valueJson: JSON.stringify(request.bundle.version) },
+            { key: 'name', valueJson: JSON.stringify(provisioned.manifest.name) },
+            { key: 'version', valueJson: JSON.stringify(provisioned.manifest.version) },
+            { key: 'manifestJson', valueJson: JSON.stringify(manifestJson) },
           ],
         }
       : {
@@ -2220,14 +2359,15 @@ const handleInstallBundle = (registry: GraphRegistryStore, request: CanopyV0Inst
           entityId: installedNodeId,
           shapeId: asShapeId('system:nodetype:bundle'),
           properties: [
-            { key: 'bundleId', valueJson: JSON.stringify(request.bundle.bundleId) },
-            { key: 'name', valueJson: JSON.stringify(request.bundle.name) },
-            { key: 'version', valueJson: JSON.stringify(request.bundle.version) },
+            { key: 'bundleId', valueJson: JSON.stringify(provisioned.manifest.bundleId) },
+            { key: 'name', valueJson: JSON.stringify(provisioned.manifest.name) },
+            { key: 'version', valueJson: JSON.stringify(provisioned.manifest.version) },
+            { key: 'manifestJson', valueJson: JSON.stringify(manifestJson) },
           ],
         };
     const committed = await commitOperationsToGraphState(
       stateResult.value,
-      [bundleOperation],
+      [bundleOperation, ...provisioned.operations],
       request.provenance,
       request.precondition ?? { mode: 'unconditional' },
     );
@@ -2237,7 +2377,7 @@ const handleInstallBundle = (registry: GraphRegistryStore, request: CanopyV0Inst
     );
     setManagedGraphInRegistry(registry, {
       ...committed.value.nextState,
-      bundles: [...remainingBundles, request.bundle],
+      bundles: [...remainingBundles, provisioned.manifest],
     });
     const latestBatch = committed.value.nextState.commitLog.at(-1);
     if (latestBatch) {
@@ -2253,7 +2393,7 @@ const handleInstallBundle = (registry: GraphRegistryStore, request: CanopyV0Inst
       graphId: request.graphId,
       bundleId: request.bundle.bundleId,
       commitSeq: committed.value.response.commitSeq,
-      installedNodeIds: [installedNodeId],
+      installedNodeIds: [...new Set([installedNodeId, ...provisioned.nodeIds])],
     });
   });
 
@@ -2381,7 +2521,10 @@ const createBundlesHandlers = (
       ? ok({
           graphId: request.graphId,
           appliedCommitSeq: consistent.value.commitSeq,
-          bundles: stateResult.value.bundles,
+          bundles: extractInstalledBundlesFromGraph(
+            consistent.value.graph,
+            stateResult.value.bundles,
+          ),
         })
       : consistent;
   },

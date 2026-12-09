@@ -15,7 +15,11 @@ export interface WitCodegenOptions {
   readonly witPath?: string;
   readonly force?: boolean;
   readonly runCommandFn?: (cmd: readonly string[]) => Promise<void>;
-  readonly bundleFn?: (plugin: PluginConfig, entrypointPath: string, outDir: string) => Promise<void>;
+  readonly bundleFn?: (
+    plugin: PluginConfig,
+    entrypointPath: string,
+    outDir: string,
+  ) => Promise<void>;
 }
 
 const CACHE_VERSION = 1;
@@ -107,7 +111,9 @@ export function collectWitCodegenInputFiles(
   ].filter((absPath) => existsSync(absPath));
 
   const allInputs = [...new Set([...staticInputs, ...pluginFiles])];
-  allInputs.sort((a, b) => normalizePath(relative(cwd, a)).localeCompare(normalizePath(relative(cwd, b))));
+  allInputs.sort((a, b) =>
+    normalizePath(relative(cwd, a)).localeCompare(normalizePath(relative(cwd, b))),
+  );
   return allInputs;
 }
 
@@ -174,7 +180,11 @@ export function hasAllWitCodegenOutputs(cwd: string, config: ConfigSchema): bool
   for (const plugin of config.plugins) {
     const worldSlug = getWorldSlug(plugin.world);
     const typesDir = resolve(cwd, 'src/plugin/types', worldSlug);
-    if (!existsSync(typesDir) || !statSync(typesDir).isDirectory() || readdirSync(typesDir).length === 0) {
+    if (
+      !existsSync(typesDir) ||
+      !statSync(typesDir).isDirectory() ||
+      readdirSync(typesDir).length === 0
+    ) {
       return false;
     }
 
@@ -288,61 +298,62 @@ export async function runWitCodegen(options: WitCodegenOptions = {}): Promise<bo
   const execCommand = options.runCommandFn ?? runCommand;
   const bundlePlugin = options.bundleFn ?? defaultBundlePlugin;
 
-  for (const plugin of config.plugins) {
-    console.log(`\n--- Compiling Plugin: ${plugin.name} ---`);
+  await Promise.all(
+    config.plugins.map(async (plugin) => {
+      console.log(`\n--- Compiling Plugin: ${plugin.name} ---`);
 
-    // 1. Generate types for this plugin's world. The unified WIT file holds
-    // host and guest worlds, so `jco types` must be scoped with `-n <world>`.
-    const worldSlug = getWorldSlug(plugin.world);
-    await execCommand([
-      'bunx',
-      'jco',
-      'types',
-      unifiedWitPath,
-      '-n',
-      plugin.world,
-      '-o',
-      resolve(cwd, `src/plugin/types/${worldSlug}`),
-    ]);
+      const worldSlug = getWorldSlug(plugin.world);
+      const entrypointPath = resolve(cwd, plugin.entrypoint);
+      const outDir = resolve(cwd, plugin.outDir);
 
-    const entrypointPath = resolve(cwd, plugin.entrypoint);
-    const outDir = resolve(cwd, plugin.outDir);
+      const bundledJsName = getBundledJsName(plugin.entrypoint);
+      const bundledJsPath = resolve(outDir, bundledJsName);
+      const wasmPath = resolve(outDir, 'plugin.wasm');
+      const transpiledDir = resolve(outDir, 'transpiled');
 
-    const bundledJsName = getBundledJsName(plugin.entrypoint);
-    const bundledJsPath = resolve(outDir, bundledJsName);
-    const wasmPath = resolve(outDir, 'plugin.wasm');
-    const transpiledDir = resolve(outDir, 'transpiled');
+      // 1 & 2. Generate world types and bundle guest TS in parallel
+      await Promise.all([
+        execCommand([
+          'bunx',
+          'jco',
+          'types',
+          unifiedWitPath,
+          '-n',
+          plugin.world,
+          '-o',
+          resolve(cwd, `src/plugin/types/${worldSlug}`),
+        ]),
+        bundlePlugin(plugin, entrypointPath, outDir),
+      ]);
 
-    // 2. Bundle guest TS using Bun.build into ESM JS
-    await bundlePlugin(plugin, entrypointPath, outDir);
+      // 3. Compile the bundled JS into a WASM Component
+      await execCommand([
+        'bunx',
+        'jco',
+        'componentize',
+        bundledJsPath,
+        '--wit',
+        unifiedWitPath,
+        '-n',
+        plugin.world,
+        '-o',
+        wasmPath,
+      ]);
 
-    // 3. Compile the bundled JS into a WASM Component
-    await execCommand([
-      'bunx',
-      'jco',
-      'componentize',
-      bundledJsPath,
-      '--wit',
-      unifiedWitPath,
-      '-n',
-      plugin.world,
-      '-o',
-      wasmPath,
-    ]);
+      // 4. Transpile the WASM Component using custom instantiation
+      await execCommand([
+        'bunx',
+        'jco',
+        'transpile',
+        wasmPath,
+        '--instantiation',
+        '-o',
+        transpiledDir,
+      ]);
 
-    // 4. Transpile the WASM Component using custom instantiation
-    await execCommand([
-      'bunx',
-      'jco',
-      'transpile',
-      wasmPath,
-      '--instantiation',
-      '-o',
-      transpiledDir,
-    ]);
-
-    console.log(`Successfully completed compilation for ${plugin.name}.`);
-  }
+      console.log(`Successfully completed compilation for ${plugin.name}.`);
+    }),
+  );
 
   writeCachedHash(cachePath, currentHash);
   console.log('\nWIT codegen and all plugin transpilation completed successfully.');

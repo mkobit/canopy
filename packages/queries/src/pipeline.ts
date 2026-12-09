@@ -1,4 +1,4 @@
-import type { Query, Operator } from './model';
+import type { Query, Operator, MatchCondition } from './model';
 
 export function query(): Query {
   return { steps: [] };
@@ -25,6 +25,13 @@ export function where(property: string, operator: Operator, value?: unknown) {
   });
 }
 
+export function whereMatch(mode: 'all' | 'any', conditions: readonly MatchCondition[]) {
+  return (q: Query): Query => ({
+    ...q,
+    steps: [...q.steps, { kind: 'filter-match', mode, conditions }],
+  });
+}
+
 export function orderBy(property: string, direction: 'asc' | 'desc' = 'asc') {
   return (q: Query): Query => ({
     ...q,
@@ -39,10 +46,19 @@ export function limit(limit: number) {
   });
 }
 
-export function traverse(edgeType?: string, direction: 'out' | 'in' | 'both' = 'out') {
+export function traverse(
+  edgeType?: string,
+  direction: 'out' | 'in' | 'both' = 'out',
+  maxDepth?: number,
+) {
   return (q: Query): Query => ({
     ...q,
-    steps: [...q.steps, { kind: 'traversal', edgeType, direction }],
+    steps: [
+      ...q.steps,
+      maxDepth === undefined
+        ? { kind: 'traversal', edgeType, direction }
+        : { kind: 'traversal', edgeType, direction, maxDepth },
+    ],
   });
 }
 

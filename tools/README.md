@@ -15,8 +15,10 @@ This directory contains CLI release audits, CI and pre-commit quality gates, dep
 - `[check-dependency-graph.ts:readWorkspaces, deriveRuntimeEdges, deriveAllEdges, checkLeaf, checkCycle, extractMermaidBlock, parseMermaidGraph, resolveMermaidGraph, checkDocumentParity]` Workspace DAG, leaf-package, import-boundary, and `docs/architecture/bounded-contexts.md` parity checker.
 - `[check-eslint-disable-ceiling.ts:isExcludedPath, countDirectives, countTrackedDirectives]` (`--update`) ESLint disable directive ratchet against `tools/eslint-disable-baseline.json`.
 - `[check-plugin-artifacts.ts:PluginArtifactCheckResult, checkPluginArtifacts]` Verifies `apps/web/dist` main/worker module metadata isolation.
-- `[lint-workspaces.ts]` Runs `eslint --cache` sequentially per workspace and for `tools/scripts/eslint.config.mjs`.
+- `[lint-workspaces.ts:findWorkspaceDirectories, resolveConcurrency, runWithConcurrency]` Runs `eslint --cache` with per-group `--cache-location` under `node_modules/.cache/eslint/` in parallel across each workspace and `tools/scripts/eslint.config.mjs`.
 - `[refactor-ts.ts]` CLI (`--fix`, `--check`, `--dry-run`) running AST duplicate-type and unindexed-import analysis/rewriting.
+- `[run-lint.ts]` Runs `lint-workspaces.ts` in parallel with all fast static lint/guard checks (`check:commands`, `check:versions`, `check:typespec-codegen`, `check:api-compatibility`, `check:unused`, `check:eslint-disable-ceiling`, `check:dependency-graph`, `check:plugin-artifacts`, `check:preview2-shim-leak`, `check:built-package-exports`, `check:ci-tooling`).
+- `[typecheck-workspaces.ts]` Runs `typecheck` across all workspaces with a `typecheck` script in parallel with bounded concurrency (`CANOPY_TYPECHECK_CONCURRENCY`).
 - `[typespec-codegen.ts]` Deterministic TypeSpec `canopy.v0` compiler CLI (`--check`) generating `@canopy/graph-access` contracts and unified `@canopy/plugin-host` WIT/baseline artifacts.
 - `[verify-versions.ts]` Verifies `engines.bun` vs `mise.toml` and dependency version uniformity across manifests.
 - Subdirectories:
@@ -40,7 +42,7 @@ This directory contains CLI release audits, CI and pre-commit quality gates, dep
 - `[check-api-compatibility.ts]` Writes `approved-breaking-changes.json` (`--add-waiver`) and baseline schema files (`--update-baselines`).
 - `[typespec-codegen.ts]` Writes generated TypeSpec contract, WIT, and baseline files when invoked without `--check`.
 - `[check-eslint-disable-ceiling.ts]`, `[refactor-ts.ts]` Mutate `tools/eslint-disable-baseline.json` (`--update`) or TypeScript source files (`--fix`).
-- `[check-ci-tooling.ts]`, `[lint-workspaces.ts]` Spawn `git` and `eslint` subprocesses and exit `1` on violations.
+- `[check-ci-tooling.ts]`, `[lint-workspaces.ts]`, `[run-lint.ts]`, `[typecheck-workspaces.ts]` Spawn `git`, `eslint`, and workspace `bun` subprocesses and exit `1` on violations.
 
 ## Verification
 

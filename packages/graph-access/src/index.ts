@@ -1,3 +1,4 @@
+export * from './beads-bundle';
 export * from './canopy-v0-client';
 export * from './canopy-v0-contract';
 export * from './canopy-v0-server';

@@ -14,7 +14,7 @@ import {
   type ScalarValue,
   zeroRevision,
 } from '@canopy/graph';
-import type { Filter, Operator, Query, QueryStep } from '../src/model';
+import type { EdgeHop, Filter, MatchCondition, Operator, Query, QueryStep } from '../src/model';
 import { executeQuery, executeQueryScanOnly } from '../src/engine';
 
 /**
@@ -155,17 +155,51 @@ const traversalStepArb: fc.Arbitrary<QueryStep> = fc
   .record({
     edgeType: fc.option(fc.constantFrom(...EDGE_TYPES), { nil: undefined }),
     direction: fc.constantFrom('out', 'in', 'both'),
+    maxDepth: fc.option(fc.integer({ min: 1, max: 4 }), { nil: undefined }),
   })
-  .map(({ edgeType, direction }): QueryStep => ({
+  .map(({ edgeType, direction, maxDepth }): QueryStep => ({
     kind: 'traversal',
     edgeType,
     direction,
+    ...(maxDepth !== undefined && { maxDepth }),
   }));
+
+const hopArb: fc.Arbitrary<EdgeHop> = fc.record({
+  shape: fc.option(fc.constantFrom(...EDGE_TYPES), { nil: undefined }),
+  direction: fc.constantFrom('out', 'in', 'both'),
+});
+
+const predicateArb: fc.Arbitrary<Filter> = fc.record({
+  property: fc.constantFrom('shape', 'type', ...PROP_NAMES),
+  operator: fc.constantFrom(...NODE_FILTER_OPERATORS),
+  value: fc.constantFrom(...NODE_TYPES, ...PROP_VALUES),
+});
+
+const matchConditionArb: fc.Arbitrary<MatchCondition> = fc.oneof(
+  predicateArb.map((predicate): MatchCondition => ({ kind: 'predicate', predicate })),
+  fc.record({
+    kind: fc.constant('reachable' as const),
+    exists: fc.boolean(),
+    propagateAlong: fc.array(hopArb, { maxLength: 1 }),
+    edges: fc.array(hopArb, { minLength: 1, maxLength: 2 }),
+    viaPredicates: fc.array(predicateArb, { maxLength: 1 }),
+    targetPredicates: fc.array(predicateArb, { maxLength: 1 }),
+    maxDepth: fc.integer({ min: 1, max: 5 }),
+  }),
+);
+
+const filterMatchStepArb: fc.Arbitrary<QueryStep> = fc.record({
+  kind: fc.constant('filter-match' as const),
+  mode: fc.constantFrom('all', 'any'),
+  conditions: fc.array(matchConditionArb, { minLength: 1, maxLength: 2 }),
+});
 
 const nodeQueryArb: fc.Arbitrary<Query> = fc
   .record({
     type: fc.option(fc.constantFrom(...NODE_TYPES), { nil: undefined }),
-    steps: fc.array(fc.oneof(filterStepArb, traversalStepArb), { maxLength: 4 }),
+    steps: fc.array(fc.oneof(filterStepArb, traversalStepArb, filterMatchStepArb), {
+      maxLength: 4,
+    }),
   })
   .map(({ type, steps }) => ({
     steps: [{ kind: 'node-scan' as const, type }, ...steps],

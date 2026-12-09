@@ -132,6 +132,21 @@ export default tseslint.config(
         tsconfigRootDir: __dirname,
       },
     },
+    settings: {
+      immutability: {
+        overrides: [
+          {
+            // TypeScript 6's `checker.getRecursionIdentity` returns the same object for all
+            // `Readonly<T>` mapped type instantiations, so `is-immutable-type`'s global cache
+            // can poison imported `Readonly<...>` types as `Mutable` depending on lint order
+            // (e.g., warm single-file re-lints). `Readonly<T>` is always at least `ReadonlyShallow`.
+            type: { from: 'lib', name: 'Readonly' },
+            from: 'Mutable',
+            to: 'ReadonlyShallow',
+          },
+        ],
+      },
+    },
   },
   // Enforce no unsafe type assertions across all apps/web files (including test files,
   // excluding the matchMedia polyfill in test/setup.ts which requires `as any`).

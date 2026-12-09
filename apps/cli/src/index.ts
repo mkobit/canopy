@@ -2,6 +2,7 @@ import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Cause, Effect, Exit, Runtime } from 'effect';
 import { Command } from 'effect/cli';
 import { cliOutputLayer, runWithCliOutput, withExecutableErrorReporting } from './cli-output';
+import { makeBeadsCommand } from './commands/beads';
 import { makeBundleCommand } from './commands/bundle';
 import { makeEdgeCommand } from './commands/edge';
 import { makeGraphCommand } from './commands/graph';
@@ -32,6 +33,7 @@ const makeCoreSubcommands = (plugins: readonly CanopyCliPlugin[]) =>
     makeViewCommand(plugins),
     makeSchemaCommand(plugins),
     makeBundleCommand(plugins),
+    makeBeadsCommand(plugins),
     makeMcpCommand(),
   ] as const;
 

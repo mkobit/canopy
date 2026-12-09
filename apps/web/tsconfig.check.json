@@ -3,6 +3,8 @@
   "compilerOptions": {
     "composite": false,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./tsconfig.check.tsbuildinfo",
     "paths": {
       "@canopy/graph": ["../../packages/graph/src/index.ts"],
       "@canopy/graph-access": ["../../packages/graph-access/src/index.ts"],

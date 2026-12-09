@@ -6,12 +6,12 @@ This directory implements the `canopy` Effect CLI, dynamic schema-driven shape c
 
 ## Interface
 
-- `[index.ts:createCliProgram]` Builds the `canopy` root `Command` with shared global flags (`--url`, `--graph`, `--principal`, `--actor`, `--device-id`, `--json`), core subcommands (`graph`, `node`, `edge`, `query`, `view`, `schema`, `bundle`, `mcp`), and plugin-registered subcommands.
+- `[index.ts:createCliProgram]` Builds the `canopy` root `Command` with shared global flags (`--url`, `--graph`, `--principal`, `--actor`, `--device-id`, `--json`), core subcommands (`graph`, `node`, `edge`, `query`, `view`, `schema`, `bundle`, `beads`, `mcp`), and plugin-registered subcommands.
 - `[index.ts:rootCommand]` Default `createCliProgram()` root command instance.
 - `[index.ts:runCli]` Runs `argv` through `matchDynamicShapeCreate` first or `Command.runWith` otherwise, wrapped in `runWithCliOutput` and `withExecutableErrorReporting` without mutating `process.argv`.
 - `[plugin-hooks.ts:CanopyCliPlugin]` Immutable plugin hook interface (`id`, `registerCommands`, `beforeCommit`, `afterResponse`).
 - `[mcp.ts:McpLineStream]` Immutable line-stream interface (`readLines: AsyncIterable<string>`, `writeLine`) for stdio JSON-RPC 2.0.
-- `[mcp.ts:runMcpServer]` Handles `initialize`, `notifications/initialized`, `ping`, `tools/list`, and `tools/call` (`canopy_read_graph`, `canopy_execute_query`, `canopy_commit_transaction`, `canopy_get_schema`).
+- `[mcp.ts:runMcpServer]` Handles `initialize`, `notifications/initialized`, `ping`, `tools/list`, and `tools/call` (`canopy_read_graph`, `canopy_execute_query`, `canopy_commit_transaction`, `canopy_get_schema`, `canopy_install_bundle`, `canopy_resolve_view`, `canopy_beads_pour`, `canopy_beads_claim`).
 - `[cli-output.ts:withExecutableErrorReporting]` Wraps an `Effect` with `Effect.tapCause` to report non-interrupt, error-reported failures via `reportDiagnostic`.
 - `[cli-output.ts:runWithCliOutput]` Runs a CLI `Effect` with a custom `CliOutput.Formatter` and `Console.Console` proxy that defers help output and reports `ShowHelp` errors.
 - `[cli-output.ts:cliOutputLayer]` Constructs a `CliOutput.Formatter` rendering help text, option descriptions, command synopses, version, and error messages.

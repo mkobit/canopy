@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDirectory = path.resolve(__dirname, '..');
 const eslintBinary = path.join(rootDirectory, 'node_modules', '.bin', 'eslint');
+const eslintCacheDirectory = path.join(rootDirectory, 'node_modules', '.cache', 'eslint');
 const DEFAULT_MAX_CONCURRENCY = 4;
 
 // typescript-eslint's `projectService` builds one type-aware TypeScript program per
@@ -29,7 +30,7 @@ interface LintGroup {
   readonly targets: readonly string[];
 }
 
-const findWorkspaceDirectories = (parentDirectoryName: string): readonly string[] => {
+export const findWorkspaceDirectories = (parentDirectoryName: string): readonly string[] => {
   const parentDirectory = path.join(rootDirectory, parentDirectoryName);
   return fs.existsSync(parentDirectory)
     ? fs
@@ -106,17 +107,23 @@ export const runWithConcurrency = async <T, R>(
     .map(([, result]) => result);
 };
 
+const getCacheLocation = (label: string): string =>
+  path.join(eslintCacheDirectory, `${label.replaceAll(/[^a-zA-Z0-9._-]+/g, '_')}.eslintcache`);
+
 const runGroup = async (group: LintGroup): Promise<GroupResult> => {
   const startedAt = performance.now();
-  const proc = Bun.spawn([eslintBinary, ...group.targets, '--cache'], {
-    cwd: rootDirectory,
-    stdout: 'pipe',
-    stderr: 'pipe',
-    env:
-      process.stdout.isTTY && process.env.FORCE_COLOR === undefined
-        ? { ...process.env, FORCE_COLOR: '1' }
-        : process.env,
-  });
+  const proc = Bun.spawn(
+    [eslintBinary, ...group.targets, '--cache', '--cache-location', getCacheLocation(group.label)],
+    {
+      cwd: rootDirectory,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env:
+        process.stdout.isTTY && process.env.FORCE_COLOR === undefined
+          ? { ...process.env, FORCE_COLOR: '1' }
+          : process.env,
+    },
+  );
   const [exitCode, stdout, stderr] = await Promise.all([
     proc.exited,
     new Response(proc.stdout).text(),
@@ -136,6 +143,7 @@ const runGroup = async (group: LintGroup): Promise<GroupResult> => {
 
 const main = async (): Promise<number> => {
   const startedAt = performance.now();
+  fs.mkdirSync(eslintCacheDirectory, { recursive: true });
   const groups = buildGroups();
   const concurrency = resolveConcurrency(
     process.env.CANOPY_LINT_CONCURRENCY,

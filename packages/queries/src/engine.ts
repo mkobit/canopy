@@ -10,7 +10,15 @@ import type {
   ScalarValue,
 } from '@canopy/graph';
 import { ok, err, asShapeId, createIndexedReadModel } from '@canopy/graph';
-import type { Query, Filter, Sort, QueryStep } from './model';
+import type {
+  Query,
+  Filter,
+  Sort,
+  QueryStep,
+  EdgeHop,
+  MatchCondition,
+  ReachabilityCondition,
+} from './model';
 import { reduce, filter, unique, flatMap, map } from 'remeda';
 
 type GraphItem = Node | Edge;
@@ -60,6 +68,14 @@ export function executeQuery(graph: Graph, query: Query): Result<QueryResult, Er
             ),
           };
         }
+        case 'filter-match': {
+          const resolver: NeighboursResolver = (nodeId, edgeShape, direction) =>
+            readModel.neighbours(nodeId, edgeShape ? asShapeId(edgeShape) : undefined, direction);
+          return {
+            ...accumulator,
+            items: applyMatchFilter(graph, accumulator.items, step.mode, step.conditions, resolver),
+          };
+        }
         case 'traversal': {
           if (!accumulator.isNodeContext) {
             return {
@@ -75,31 +91,19 @@ export function executeQuery(graph: Graph, query: Query): Result<QueryResult, Er
               accumulator.items as readonly Node[],
               edgeShape,
               step.direction,
+              step.maxDepth ?? 1,
             ),
             isNodeContext: true, // Traversal returns nodes
           };
         }
         case 'sort': {
-          return {
-            ...accumulator,
-            items: applySort(accumulator.items, step.sort),
-          };
+          return { ...accumulator, items: applySort(accumulator.items, step.sort) };
         }
         case 'limit': {
-          return {
-            ...accumulator,
-            items: accumulator.items.slice(0, step.limit),
-          };
+          return { ...accumulator, items: accumulator.items.slice(0, step.limit) };
         }
         case 'project': {
-          const rows = map(accumulator.items, (item) =>
-            reduce(
-              step.properties,
-              (row, property) => ({ ...row, [property]: getItemFieldValue(item, property) }),
-              {} as Readonly<Record<string, unknown>>,
-            ),
-          );
-          return { ...accumulator, rows };
+          return { ...accumulator, rows: projectItems(accumulator.items, step.properties) };
         }
         default: {
           return accumulator;
@@ -109,14 +113,16 @@ export function executeQuery(graph: Graph, query: Query): Result<QueryResult, Er
     initial,
   );
 
+  return toQueryResult(result);
+}
+
+function toQueryResult(result: Accumulator): Result<QueryResult, Error> {
   if (result.error) {
     return err(result.error);
   }
-
   const baseResult = result.isNodeContext
     ? { nodes: result.items as readonly Node[], edges: [] }
     : { nodes: [], edges: result.items as readonly Edge[] };
-
   return ok(result.rows === undefined ? baseResult : { ...baseResult, rows: result.rows });
 }
 
@@ -145,6 +151,19 @@ export function executeQueryScanOnly(graph: Graph, query: Query): Result<QueryRe
         case 'filter': {
           return { ...accumulator, items: applyFilter(accumulator.items, step.predicate) };
         }
+        case 'filter-match': {
+          return {
+            ...accumulator,
+            items: applyMatchFilter(
+              graph,
+              accumulator.items,
+              step.mode,
+              step.conditions,
+              (nodeId, edgeShape, direction) =>
+                scanNodeNeighbourIds(graph, nodeId, edgeShape, direction),
+            ),
+          };
+        }
         case 'traversal': {
           if (!accumulator.isNodeContext) {
             return {
@@ -158,6 +177,7 @@ export function executeQueryScanOnly(graph: Graph, query: Query): Result<QueryRe
               accumulator.items as readonly Node[],
               step.shape ?? step.edgeType,
               step.direction,
+              step.maxDepth ?? 1,
             ),
             isNodeContext: true,
           };
@@ -169,14 +189,7 @@ export function executeQueryScanOnly(graph: Graph, query: Query): Result<QueryRe
           return { ...accumulator, items: accumulator.items.slice(0, step.limit) };
         }
         case 'project': {
-          const rows = map(accumulator.items, (item) =>
-            reduce(
-              step.properties,
-              (row, property) => ({ ...row, [property]: getItemFieldValue(item, property) }),
-              {} as Readonly<Record<string, unknown>>,
-            ),
-          );
-          return { ...accumulator, rows };
+          return { ...accumulator, rows: projectItems(accumulator.items, step.properties) };
         }
         default: {
           return accumulator;
@@ -231,12 +244,91 @@ function traverseIndexed(
   nodes: readonly Node[],
   edgeShape: string | undefined,
   direction: 'out' | 'in' | 'both',
+  maxDepth = 1,
 ): readonly Node[] {
   const shapeId = edgeShape ? asShapeId(edgeShape) : undefined;
+  if (maxDepth > 1) {
+    return traverseMultiHop(graph, nodes, edgeShape, direction, maxDepth, (nodeId) =>
+      readModel.neighbours(nodeId, shapeId, direction),
+    );
+  }
   const neighbourIds = new Set(
     flatMap(nodes, (node) => [...readModel.neighbours(node.id, shapeId, direction)]),
   );
   return resolveNodeIds(graph, neighbourIds);
+}
+
+type NeighboursResolver = (
+  nodeId: NodeId,
+  edgeShape: string | undefined,
+  direction: 'out' | 'in' | 'both',
+) => Iterable<NodeId>;
+
+function projectItems(
+  items: readonly GraphItem[],
+  properties: readonly string[],
+): readonly Readonly<Record<string, unknown>>[] {
+  return map(items, (item) =>
+    reduce(
+      properties,
+      (row, property) => ({ ...row, [property]: getItemFieldValue(item, property) }),
+      {} as Readonly<Record<string, unknown>>,
+    ),
+  );
+}
+
+function scanNodeNeighbourIds(
+  graph: Graph,
+  nodeId: NodeId,
+  edgeShape: string | undefined,
+  direction: 'out' | 'in' | 'both',
+): readonly NodeId[] {
+  return unique(
+    flatMap([...graph.edges.values()], (edge: Edge) => {
+      if (edgeShape && edge.shape !== edgeShape) return [];
+      const outMatch =
+        (direction === 'out' || direction === 'both') &&
+        edge.source === nodeId &&
+        graph.nodes.has(edge.target);
+      const inMatch =
+        (direction === 'in' || direction === 'both') &&
+        edge.target === nodeId &&
+        graph.nodes.has(edge.source);
+      return [...(outMatch ? [edge.target] : []), ...(inMatch ? [edge.source] : [])];
+    }),
+  );
+}
+
+function traverseMultiHop(
+  graph: Graph,
+  startNodes: readonly Node[],
+  edgeShape: string | undefined,
+  direction: 'out' | 'in' | 'both',
+  maxDepth: number,
+  neighboursOf: NeighboursResolver,
+): readonly Node[] {
+  const stepExpand = (
+    depthRemaining: number,
+    frontier: readonly NodeId[],
+    expanded: ReadonlySet<NodeId>,
+    found: ReadonlySet<NodeId>,
+  ): ReadonlySet<NodeId> => {
+    if (depthRemaining <= 0 || frontier.length === 0) return found;
+    const nextExpanded = new Set([...expanded, ...frontier]);
+    const nextNeighbours = unique(
+      flatMap(frontier, (id) => [...neighboursOf(id, edgeShape, direction)]),
+    );
+    const nextFound = new Set([...found, ...nextNeighbours]);
+    const nextFrontier = nextNeighbours.filter((id) => !nextExpanded.has(id));
+    return stepExpand(depthRemaining - 1, nextFrontier, nextExpanded, nextFound);
+  };
+  const resultIds = stepExpand(
+    Math.max(0, maxDepth),
+    unique(startNodes.map((node) => node.id)),
+    new Set<NodeId>(),
+    new Set<NodeId>(),
+  );
+  return resolveNodeIds(graph, resultIds);
 }
 
 /**
@@ -254,7 +346,12 @@ function applyFilterIndexed(
   isNodeContext: boolean,
   predicate: Filter,
 ): readonly GraphItem[] {
-  if (!isNodeContext || predicate.operator !== 'eq') {
+  if (
+    !isNodeContext ||
+    predicate.operator !== 'eq' ||
+    predicate.property === 'id' ||
+    predicate.property.startsWith('metadata.')
+  ) {
     return applyFilter(items, predicate);
   }
   const { value } = predicate;
@@ -278,66 +375,191 @@ function applyFilterIndexed(
   return applyFilter(candidates, predicate);
 }
 
-function applyFilter(items: readonly GraphItem[], predicate: Filter): readonly GraphItem[] {
-  return filter(items, (item) => {
-    // Let's try a different approach to avoid `let`.
-    // We can use a helper function to extract value.
-    const getPropertyValue = (): unknown => {
-      if (predicate.property === 'shape' || predicate.property === 'type') return item.shape;
-      if ('source' in item && predicate.property === 'source') return item.source;
-      if ('target' in item && predicate.property === 'target') return item.target;
+function getPredicateValue(item: GraphItem, property: string): unknown {
+  if (property === 'id') return item.id;
+  if (property === 'shape' || property === 'type') return item.shape;
+  if (property === 'source' && 'source' in item) return item.source;
+  if (property === 'target' && 'target' in item) return item.target;
 
-      const property = item.properties.get(predicate.property);
-      return property === undefined ? undefined : unwrapValue(property);
-    };
+  const propertyValue = item.properties.get(property);
+  return propertyValue === undefined ? undefined : unwrapValue(propertyValue);
+}
 
-    const pValue = getPropertyValue();
-    if (pValue === undefined) {
-      if (predicate.operator === 'exists') return false;
+function matchesPredicate(item: GraphItem, predicate: Filter): boolean {
+  const pValue = getPredicateValue(item, predicate.property);
+  if (pValue === undefined) {
+    return false;
+  }
+
+  const value = predicate.value;
+
+  switch (predicate.operator) {
+    case 'eq': {
+      return pValue === value;
+    }
+    case 'neq': {
+      return pValue !== value;
+    }
+    case 'gt': {
+      return compare(pValue, value) > 0;
+    }
+    case 'gte': {
+      return compare(pValue, value) >= 0;
+    }
+    case 'lt': {
+      return compare(pValue, value) < 0;
+    }
+    case 'lte': {
+      return compare(pValue, value) <= 0;
+    }
+    case 'contains': {
+      return (
+        (Array.isArray(pValue) && pValue.includes(value)) ||
+        (typeof pValue === 'string' && pValue.includes(value as string))
+      );
+    }
+    case 'starts-with': {
+      return typeof pValue === 'string' && typeof value === 'string' && pValue.startsWith(value);
+    }
+    case 'ends-with': {
+      return typeof pValue === 'string' && typeof value === 'string' && pValue.endsWith(value);
+    }
+    case 'exists': {
+      return pValue !== undefined && pValue !== null;
+    }
+    default: {
       return false;
     }
+  }
+}
 
-    const value = predicate.value;
+function applyFilter(items: readonly GraphItem[], predicate: Filter): readonly GraphItem[] {
+  return filter(items, (item) => matchesPredicate(item, predicate));
+}
 
-    switch (predicate.operator) {
-      case 'eq': {
-        return pValue === value;
-      }
-      case 'neq': {
-        return pValue !== value;
-      }
-      case 'gt': {
-        return compare(pValue, value) > 0;
-      }
-      case 'gte': {
-        return compare(pValue, value) >= 0;
-      }
-      case 'lt': {
-        return compare(pValue, value) < 0;
-      }
-      case 'lte': {
-        return compare(pValue, value) <= 0;
-      }
-      case 'contains': {
-        return (
-          (Array.isArray(pValue) && pValue.includes(value)) ||
-          (typeof pValue === 'string' && pValue.includes(value as string))
-        );
-      }
-      case 'starts-with': {
-        return typeof pValue === 'string' && typeof value === 'string' && pValue.startsWith(value);
-      }
-      case 'ends-with': {
-        return typeof pValue === 'string' && typeof value === 'string' && pValue.endsWith(value);
-      }
-      case 'exists': {
-        return pValue !== undefined && pValue !== null;
-      }
-      default: {
-        return false;
-      }
+function hopNeighbours(
+  nodeId: NodeId,
+  hops: readonly EdgeHop[],
+  neighboursOf: NeighboursResolver,
+): readonly NodeId[] {
+  return unique(
+    flatMap(hops, (hop) => [...neighboursOf(nodeId, hop.shape ?? hop.edgeType, hop.direction)]),
+  );
+}
+
+function collectSeedWithPropagation(
+  startId: NodeId,
+  propagateAlong: readonly EdgeHop[] | undefined,
+  maxDepth: number,
+  neighboursOf: NeighboursResolver,
+): readonly NodeId[] {
+  if (!propagateAlong || propagateAlong.length === 0) return [startId];
+  const recur = (
+    depthRemaining: number,
+    frontier: readonly NodeId[],
+    visited: ReadonlySet<NodeId>,
+  ): ReadonlySet<NodeId> => {
+    if (depthRemaining <= 0 || frontier.length === 0) return visited;
+    const nextIds = unique(
+      flatMap(frontier, (id) => hopNeighbours(id, propagateAlong, neighboursOf)),
+    ).filter((id) => !visited.has(id));
+    return nextIds.length === 0
+      ? visited
+      : recur(depthRemaining - 1, nextIds, new Set([...visited, ...nextIds]));
+  };
+  return [...recur(maxDepth, [startId], new Set([startId]))];
+}
+
+function matchesAllPredicates(node: Node, predicates: readonly Filter[] | undefined): boolean {
+  return !predicates || predicates.every((predicate) => matchesPredicate(node, predicate));
+}
+
+function hasReachableMatch(
+  graph: Graph,
+  startNode: Node,
+  condition: ReachabilityCondition,
+  neighboursOf: NeighboursResolver,
+): boolean {
+  const maxDepth = Math.max(1, condition.maxDepth ?? 32);
+  const seeds = collectSeedWithPropagation(
+    startNode.id,
+    condition.propagateAlong,
+    maxDepth,
+    neighboursOf,
+  );
+  const firstHopIds = unique(
+    flatMap(seeds, (id) => hopNeighbours(id, condition.edges, neighboursOf)),
+  );
+
+  const search = (
+    depthRemaining: number,
+    frontier: readonly NodeId[],
+    visited: ReadonlySet<NodeId>,
+  ): boolean => {
+    if (frontier.length === 0) return false;
+    const candidates = resolveNodeIds(graph, frontier);
+    if (
+      candidates.some((candidate) => matchesAllPredicates(candidate, condition.targetPredicates))
+    ) {
+      return true;
     }
-  });
+    if (depthRemaining <= 1) return false;
+    const nextVisited = new Set([...visited, ...frontier]);
+    const expandable = candidates.filter((candidate) =>
+      matchesAllPredicates(candidate, condition.viaPredicates),
+    );
+    const nextFrontier = unique(
+      flatMap(expandable, (candidate) =>
+        hopNeighbours(candidate.id, condition.edges, neighboursOf),
+      ),
+    ).filter((id) => !nextVisited.has(id));
+    return search(depthRemaining - 1, nextFrontier, nextVisited);
+  };
+
+  return search(maxDepth, firstHopIds, new Set<NodeId>());
+}
+
+function matchesCondition(
+  graph: Graph,
+  item: GraphItem,
+  condition: MatchCondition,
+  neighboursOf: NeighboursResolver,
+): boolean {
+  switch (condition.kind) {
+    case 'predicate': {
+      return matchesPredicate(item, condition.predicate);
+    }
+    case 'not': {
+      return !matchesCondition(graph, item, condition.condition, neighboursOf);
+    }
+    case 'group': {
+      return condition.mode === 'all'
+        ? condition.conditions.every((child) => matchesCondition(graph, item, child, neighboursOf))
+        : condition.conditions.some((child) => matchesCondition(graph, item, child, neighboursOf));
+    }
+    case 'reachable': {
+      if ('source' in item) return false;
+      const matched = hasReachableMatch(graph, item, condition, neighboursOf);
+      return condition.exists ? matched : !matched;
+    }
+    default: {
+      return false;
+    }
+  }
+}
+
+function applyMatchFilter(
+  graph: Graph,
+  items: readonly GraphItem[],
+  mode: 'all' | 'any',
+  conditions: readonly MatchCondition[],
+  neighboursOf: NeighboursResolver,
+): readonly GraphItem[] {
+  return filter(items, (item) =>
+    mode === 'all'
+      ? conditions.every((condition) => matchesCondition(graph, item, condition, neighboursOf))
+      : conditions.some((condition) => matchesCondition(graph, item, condition, neighboursOf)),
+  );
 }
 
 function traverse(
@@ -345,7 +567,13 @@ function traverse(
   nodes: readonly Node[],
   edgeType: string | undefined,
   direction: 'out' | 'in' | 'both',
+  maxDepth = 1,
 ): readonly Node[] {
+  if (maxDepth > 1) {
+    return traverseMultiHop(graph, nodes, edgeType, direction, maxDepth, (nodeId) =>
+      scanNodeNeighbourIds(graph, nodeId, edgeType, direction),
+    );
+  }
   const nodeIds = new Set(nodes.map((n) => n.id));
 
   // Get all edges that match the criteria
@@ -382,6 +610,7 @@ function traverse(
 }
 
 function getItemFieldValue(item: GraphItem, property: string): unknown {
+  if (property === 'id') return item.id;
   if (property === 'shape' || property === 'type') return item.shape;
   if (property.startsWith('metadata.')) {
     const metaKey = property.slice('metadata.'.length) as keyof typeof item.metadata;

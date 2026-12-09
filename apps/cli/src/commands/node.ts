@@ -1,4 +1,4 @@
-import { CANOPY_V0_WRITE_CONSISTENCY_MODE_VALUES } from '@canopy/graph-access';
+import { CANOPY_V0_WRITE_CONSISTENCY_MODE_VALUES, claimBeadsIssueCas } from '@canopy/graph-access';
 import { Effect, Option } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import {
@@ -133,8 +133,16 @@ const makeNodeUpdateCommand = (plugins: readonly CanopyCliPlugin[]) =>
     {
       id: Flag.String('id').pipe(Flag.withDescription('Node ID to update')),
       prop: Flag.String('prop').pipe(
-        Flag.atLeast(1),
+        Flag.atLeast(0),
         Flag.withDescription('Node property as key=value'),
+      ),
+      claim: Flag.Boolean('claim').pipe(
+        Flag.withDefault(false),
+        Flag.withDescription('Atomically claim a Beads issue via Entity CAS (--claim)'),
+      ),
+      force: Flag.Boolean('force').pipe(
+        Flag.withDefault(false),
+        Flag.withDescription('Override an existing claim held by another actor'),
       ),
       consistency: Flag.Literals('consistency', CANOPY_V0_WRITE_CONSISTENCY_MODE_VALUES).pipe(
         Flag.withDefault('unconditional'),
@@ -152,6 +160,34 @@ const makeNodeUpdateCommand = (plugins: readonly CanopyCliPlugin[]) =>
         const globals = resolveCliConfig(yield* rootBaseCommand);
         const client = createCliClient(globals);
         const graphId = yield* requireGraphId(globals);
+        if (config.claim && config.prop.length > 0) {
+          return yield* Effect.fail(userError('Cannot combine --claim with --prop updates.'));
+        }
+        if (config.claim) {
+          const expectedEntitySeq = Option.getOrUndefined(config.expectedSeq);
+          const claimed = yield* invokeWithHooks(
+            plugins,
+            'node update',
+            unwrapAccessResponse(
+              claimBeadsIssueCas(client, {
+                graphId,
+                issueNodeId: config.id,
+                provenance: buildProvenance(globals),
+                ...(expectedEntitySeq !== undefined && { expectedEntitySeq }),
+                force: config.force,
+              }),
+            ),
+          );
+          yield* emitOutput(
+            globals.json,
+            claimed,
+            `Claimed ${claimed.issue.nodeId} (seq=${claimed.entitySeq}, idempotent=${claimed.idempotent})`,
+          );
+          return;
+        }
+        if (config.prop.length === 0) {
+          return yield* Effect.fail(userError('Provide at least one --prop key=value or --claim.'));
+        }
         const parsedProperties = parsePropertyEntries(config.prop);
         if (!parsedProperties.ok) {
           return yield* Effect.fail(userError(parsedProperties.error));

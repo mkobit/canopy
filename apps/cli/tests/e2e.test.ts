@@ -453,6 +453,10 @@ describe('@canopy/cli e2e over canopy.v0 server', () => {
       'canopy_execute_query',
       'canopy_commit_transaction',
       'canopy_get_schema',
+      'canopy_install_bundle',
+      'canopy_resolve_view',
+      'canopy_beads_pour',
+      'canopy_beads_claim',
     ]);
 
     const commitReply = JSON.parse(output[2] ?? '{}');
