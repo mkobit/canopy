@@ -5,19 +5,13 @@ on:
     branches: [main]
     paths:
       - '.sbx/**'
-      - 'mise.toml'
-      - 'mise.lock'
-      - 'mise.sbx.toml'
-      - 'mise.sbx.lock'
+      - '.mise/**'
       - '.github/workflows/sbx-validation.yml'
   pull_request:
     branches: [main]
     paths:
       - '.sbx/**'
-      - 'mise.toml'
-      - 'mise.lock'
-      - 'mise.sbx.toml'
-      - 'mise.sbx.lock'
+      - '.mise/**'
       - '.github/workflows/sbx-validation.yml'
   workflow_dispatch: {}
 

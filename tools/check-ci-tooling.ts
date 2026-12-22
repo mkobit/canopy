@@ -4,8 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Two hygiene invariants held only by convention until now: (1) a CI workflow
-// can pin a Bun version that drifts from mise.toml, the single toolchain
-// source (F1) -- openspec.yml did, pinning 1.3.12 against mise.toml's 1.3.14,
+// can pin a Bun version that drifts from .mise/config.toml, the single toolchain
+// source (F1) -- openspec.yml did, pinning 1.3.12 against .mise/config.toml's 1.3.14,
 // discovered while scoping this guard; (2) a WASM/codegen output can be
 // committed even though every emitting path is .gitignore'd (F6). See
 // openspec/changes/codify-ci-tooling-guard/design.md.
@@ -28,7 +28,7 @@ function listTrackedFiles(root: string, pathspecs: readonly string[]): readonly 
 
 // --- CI workflow Bun-version consistency ------------------------------------
 
-// Same anchored pattern as tools/verify-versions.ts's mise.toml read, kept as
+// Same anchored pattern as tools/verify-versions.ts's .mise/config.toml read, kept as
 // an intentional duplicate so each tools/*.ts guard stays a standalone script.
 const MISE_BUN_PATTERN = /^bun\s*=\s*["']?([^"'\n]+)["']?/m;
 
@@ -148,21 +148,23 @@ export function checkWorkflowVersionConsistency(
       {
         kind: 'version-drift',
         message:
-          `${relativePath} pins Bun ${resolvedValue ?? rawValue}, but mise.toml pins ` +
-          `${miseBunVersion} -- align the workflow's Bun version to mise.toml (or install via jdx/mise-action)`,
+          `${relativePath} pins Bun ${resolvedValue ?? rawValue}, but .mise/config.toml pins ` +
+          `${miseBunVersion} -- align the workflow's Bun version to .mise/config.toml (or install via jdx/mise-action)`,
       },
     ];
   });
 }
 
 function checkVersionConsistency(root: string): readonly Violation[] {
-  const miseBunVersion = readMiseBunVersion(readFileSync(path.join(root, 'mise.toml'), 'utf8'));
+  const miseBunVersion = readMiseBunVersion(
+    readFileSync(path.join(root, '.mise', 'config.toml'), 'utf8'),
+  );
   if (miseBunVersion === undefined) {
     return [
       {
         kind: 'version-drift',
         message:
-          'mise.toml has no parseable "tools.bun" entry; cannot verify CI workflow Bun-version pins against it',
+          '.mise/config.toml has no parseable "tools.bun" entry; cannot verify CI workflow Bun-version pins against it',
       },
     ];
   }
@@ -234,7 +236,7 @@ function main(): undefined {
   }
 
   process.stdout.write(
-    '✅ CI tooling guard passed: workflow Bun-version pins match mise.toml, no generated plugin-output artifact is tracked.\n',
+    '✅ CI tooling guard passed: workflow Bun-version pins match .mise/config.toml, no generated plugin-output artifact is tracked.\n',
   );
   return undefined;
 }

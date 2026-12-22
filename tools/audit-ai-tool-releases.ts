@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const miseTomlPath = path.join(__dirname, '../mise.toml');
+const miseTomlPath = path.join(__dirname, '../.mise/config.toml');
 
 type ToolAuditResult = Readonly<{
   name: string;
@@ -106,7 +106,7 @@ async function main(): Promise<boolean> {
     console.log('One or more AI tools have newer releases available upstream.');
     // eslint-disable-next-line no-console
     console.log(
-      'To upgrade, update package.json and mise.toml, then run `mise lock` and `bun run check:versions`.',
+      'To upgrade, update package.json and .mise/config.toml, then run `mise lock` and `bun run check:versions`.',
     );
   } else {
     // eslint-disable-next-line no-console

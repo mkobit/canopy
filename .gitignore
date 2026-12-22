@@ -6,6 +6,12 @@ coverage/
 *.tsbuildinfo
 .claude/settings.local.json
 
+# Machine-local mise overrides and their locks
+.mise/config.local.toml
+.mise/config.*.local.toml
+.mise/mise.local.lock
+.mise/mise.*.local.lock
+
 # Beads / Dolt files (added by bd init)
 .dolt/
 *.db

@@ -6,12 +6,12 @@ name: Beads upgrade check
 
 on:
   pull_request:
-    # Pre-filter: only PRs touching mise.toml (where the beads version lives) can
+    # Pre-filter: only PRs touching .mise/config.toml (where the beads version lives) can
     # trigger this at all — every other PR is a free no-op. The detect job below
     # narrows further to an actual beads-version change.
     paths:
-      - 'mise.toml'
-      - 'mise.lock'
+      - '.mise/config.toml'
+      - '.mise/mise.lock'
       - '.github/workflows/beads-upgrade-check.yml'
   workflow_dispatch: {}
 
@@ -46,9 +46,9 @@ jobs:
             exit 0
           fi
           # Merge-base diff (three-dot) shows only what this PR changed, so an
-          # unrelated mise.toml edit (bun bump, new task) does not trigger the
+          # unrelated .mise/config.toml edit (bun bump, new task) does not trigger the
           # smoke test — only a +/- on the beads tool line does.
-          if git diff "origin/${BASE_REF}...HEAD" -- mise.toml \
+          if git diff "origin/${BASE_REF}...HEAD" -- .mise/config.toml \
             | grep -qE '^[+-].*github:gastownhall/beads'; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
@@ -81,5 +81,5 @@ jobs:
 
       - name: Smoke-test beads operations
         # `mise run bd-check` runs `bd ready && bd lint` (bd doctor is broken in this
-        # repo's direct-mode embedded Dolt DB — see mise.toml [tasks.bd-check]).
+        # repo's direct-mode embedded Dolt DB — see .mise/config.toml [tasks.bd-check]).
         run: mise run bd-check

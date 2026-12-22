@@ -44,7 +44,7 @@ bun pm ls --all
 
 ## Development workflow
 
-Refer to `mise.toml` for task definitions, dependencies, and execution entrypoints (`mise tasks` / `mise run <task>`).
+Refer to `.mise/config.toml` for task definitions, dependencies, and execution entrypoints (`mise tasks` / `mise run <task>`).
 Run `mise run check` to execute the full quality gate pipeline in CI order.
 
 Run `bun run build` before `bun run lint` on a fresh checkout.
