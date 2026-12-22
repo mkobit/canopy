@@ -3,92 +3,121 @@ updates:
   - package-ecosystem: 'bun'
     directory: '/'
     schedule:
-      interval: 'cron'
-      cronjob: '0 8 1,15 * *'
+      interval: 'monthly'
     assignees:
       - 'mkobit'
     cooldown:
-      default-days: 14
+      default-days: 21
+    commit-message:
+      prefix: 'build(deps)'
+      prefix-development: 'build(deps-dev)'
+      include: 'scope'
     ignore:
       - dependency-name: 'typescript'
         update-types: ['version-update:semver-major']
     groups:
       typescript:
+        update-types: ['minor', 'patch']
         patterns:
           - 'typescript'
           - 'tsx'
           - 'bun-types'
           - '@types/node'
-      lint-and-format:
+      eslint:
+        update-types: ['minor', 'patch']
         patterns:
           - 'eslint*'
           - '@eslint/*'
           - '@stylistic/*'
           - '@typescript-eslint/*'
           - 'typescript-eslint'
-          - 'prettier*'
-          - 'globals'
-          - 'knip'
-      build-and-test:
-        patterns:
-          - 'vite*'
-          - '@vitejs/*'
-          - 'husky'
-          - 'happy-dom'
-          - '@happy-dom/*'
-          - '@testing-library/*'
-          - 'fake-indexeddb'
-          - 'electron'
-          - 'fast-check'
-      react-and-ui:
+      react:
+        update-types: ['minor', 'patch']
         patterns:
           - 'react'
           - 'react-*'
           - '@types/react*'
-          - '@xyflow/*'
-          - 'clsx'
-          - 'lucide-react'
-          - 'tailwind*'
-          - '@tailwindcss/*'
-          - 'postcss'
-          - 'autoprefixer'
-          - '@fontsource/*'
+      storybook:
+        update-types: ['minor', 'patch']
+        patterns:
           - 'storybook'
           - '@storybook/*'
-          - 'dompurify'
-      functional:
+      tailwind:
+        update-types: ['minor', 'patch']
         patterns:
-          - 'remeda'
+          - 'tailwind*'
+          - '@tailwindcss/*'
+      vite:
+        update-types: ['minor', 'patch']
+        patterns:
+          - 'vite*'
+          - '@vitejs/*'
+      effect:
+        update-types: ['minor', 'patch']
+        patterns:
           - 'effect'
           - '@effect/*'
-      storage-and-data:
-        patterns:
-          - 'idb'
-          - 'sql.js'
-          - '@types/sql.js'
-          - 'zod'
-          - 'uuid'
-          - 'temporal-polyfill'
-      wasm:
-        patterns:
-          - '@bytecodealliance/*'
-      beads:
-        patterns:
-          - '@beads/bd'
-      other:
-        patterns:
-          - '*'
+      production-minor-patch:
+        dependency-type: 'production'
+        update-types: ['minor', 'patch']
+        exclude-patterns:
+          - 'typescript'
+          - 'tsx'
+          - 'bun-types'
+          - '@types/node'
+          - 'eslint*'
+          - '@eslint/*'
+          - '@stylistic/*'
+          - '@typescript-eslint/*'
+          - 'typescript-eslint'
+          - 'react'
+          - 'react-*'
+          - '@types/react*'
+          - 'storybook'
+          - '@storybook/*'
+          - 'tailwind*'
+          - '@tailwindcss/*'
+          - 'vite*'
+          - '@vitejs/*'
+          - 'effect'
+          - '@effect/*'
+      development-minor-patch:
+        dependency-type: 'development'
+        update-types: ['minor', 'patch']
+        exclude-patterns:
+          - 'typescript'
+          - 'tsx'
+          - 'bun-types'
+          - '@types/node'
+          - 'eslint*'
+          - '@eslint/*'
+          - '@stylistic/*'
+          - '@typescript-eslint/*'
+          - 'typescript-eslint'
+          - 'react'
+          - 'react-*'
+          - '@types/react*'
+          - 'storybook'
+          - '@storybook/*'
+          - 'tailwind*'
+          - '@tailwindcss/*'
+          - 'vite*'
+          - '@vitejs/*'
+          - 'effect'
+          - '@effect/*'
 
   - package-ecosystem: 'github-actions'
     directory: '/'
     schedule:
-      interval: 'cron'
-      cronjob: '0 8 1,15 * *'
+      interval: 'monthly'
     assignees:
       - 'mkobit'
     cooldown:
-      default-days: 14
+      default-days: 21
+    commit-message:
+      prefix: 'ci'
+      include: 'scope'
     groups:
-      all:
+      actions-dependencies:
         patterns:
           - '*'
