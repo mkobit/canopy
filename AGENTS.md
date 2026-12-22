@@ -46,6 +46,7 @@ bun pm ls --all
 
 Refer to `.mise/config.toml` for task definitions, dependencies, and execution entrypoints (`mise tasks` / `mise run <task>`).
 Run `mise run check` to execute the full quality gate pipeline in CI order.
+Check existing tooling before adding a new automation script.
 
 Run `bun run build` before `bun run lint` on a fresh checkout.
 The `functional/prefer-immutable-types` rule resolves cross-package types through each package's `dist/index.d.ts`; without those the rule reports `actual: Unknown` and fails ~185 checks.
@@ -137,11 +138,6 @@ All git worktrees share one embedded bd database, so grab work only with `bd upd
 `docs/architecture/` documents and bottom-up EGM `README.md` files in each package/app directory are the sole specification system.
 Every package and app directory maintains a `README.md` with `Overview`, `Interface`, `Invariants`, `Side Effects`, and `Verification` sections that reflect its actual exported API and behavior.
 Update the owning `README.md` contract whenever a change alters public interfaces, invariants, or side effects, and verify zero EGM drift before closing work.
-
-## Jules agents
-
-See `.jules/AGENTS.md`.
-Check existing tooling and `.jules/` prompt files before adding a new automation script.
 
 ## Bounded agent delivery
 

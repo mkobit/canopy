@@ -10,7 +10,6 @@ on:
       - 'docs/research/**'
       - '**/AGENTS.md'
       - '.claude/**'
-      - '.jules/**'
       - '.gemini/**'
   pull_request:
 
