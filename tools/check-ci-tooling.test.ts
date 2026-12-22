@@ -70,7 +70,7 @@ const FLOATING_PIN = [
 ].join('\n');
 
 describe('readMiseBunVersion', () => {
-  test('extracts the pinned bun version from mise.toml', () => {
+  test('extracts the pinned bun version from .mise/config.toml', () => {
     expect(readMiseBunVersion('[tools]\nbun = "1.3.14"\n')).toBe('1.3.14');
   });
 
@@ -124,11 +124,11 @@ describe('resolvePinValue', () => {
 });
 
 describe('classifyPin', () => {
-  test('compliant when the resolved value matches mise.toml', () => {
+  test('compliant when the resolved value matches .mise/config.toml', () => {
     expect(classifyPin('1.3.14', '1.3.14')).toBe('compliant');
   });
 
-  test('drift when the resolved value differs from mise.toml', () => {
+  test('drift when the resolved value differs from .mise/config.toml', () => {
     expect(classifyPin('1.3.12', '1.3.14')).toBe('drift');
   });
 
@@ -148,11 +148,11 @@ describe('checkWorkflowVersionConsistency', () => {
     expect(checkWorkflowVersionConsistency('ci.yml', MISE_ACTION_ONLY, '1.3.14')).toEqual([]);
   });
 
-  test('passes a literal pin that matches mise.toml', () => {
+  test('passes a literal pin that matches .mise/config.toml', () => {
     expect(checkWorkflowVersionConsistency('ci.yml', LITERAL_PIN, '1.3.14')).toEqual([]);
   });
 
-  test('fails an env-indirected pin that drifts from mise.toml -- the live openspec.yml bug', () => {
+  test('fails an env-indirected pin that drifts from .mise/config.toml -- the live openspec.yml bug', () => {
     const violations = checkWorkflowVersionConsistency(
       'openspec.yml',
       ENV_INDIRECTED_PIN,

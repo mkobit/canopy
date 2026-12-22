@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDirectory = path.join(__dirname, '..');
 const packageJsonPath = path.join(rootDirectory, 'package.json');
-const miseTomlPath = path.join(rootDirectory, 'mise.toml');
+const miseTomlPath = path.join(rootDirectory, '.mise/config.toml');
 
 // eslint-disable-next-line no-console
 console.log('Verifying version consistency...');
@@ -20,7 +20,7 @@ type PackageJson = Readonly<{
 // Read package.json
 const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8')) as PackageJson;
 
-// Read mise.toml
+// Read .mise/config.toml
 const miseToml = fs.readFileSync(miseTomlPath, 'utf8');
 
 const cleanVersion = (version: string): string => version.replace(/^[\^~]/, '');
@@ -35,7 +35,7 @@ if (!packageBunVersion) {
 }
 
 if (!miseBunMatch) {
-  console.error('Error: "bun" version not found in mise.toml');
+  console.error('Error: "bun" version not found in .mise/config.toml');
   process.exit(1);
 }
 
@@ -43,7 +43,7 @@ const miseBunVersion = miseBunMatch[1];
 if (cleanVersion(packageBunVersion) !== cleanVersion(miseBunVersion)) {
   console.error('Version Mismatch for Bun!');
   console.error(`package.json engines.bun: ${packageBunVersion}`);
-  console.error(`mise.toml tools.bun:      ${miseBunVersion}`);
+  console.error(`.mise/config.toml tools.bun:      ${miseBunVersion}`);
   process.exit(1);
 }
 
@@ -53,7 +53,7 @@ const miseBeadsMatch = /["']?(?:github:gastownhall\/)?beads["']?\s*=\s*["']?([^"
 );
 
 if (!miseBeadsMatch) {
-  console.error('Error: "beads" version not found in mise.toml');
+  console.error('Error: "beads" version not found in .mise/config.toml');
   process.exit(1);
 }
 

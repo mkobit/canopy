@@ -8,7 +8,7 @@ Canopy is a graph-based personal knowledge management system built around an imm
 
 - Applications: [apps](./apps/README.md) — Runnable `@canopy/cli` and `@canopy/web` workspaces.
 - Packages: [packages](./packages/README.md) — Core `@canopy/*` libraries (`graph`, `queries`, `settings`, `graph-access`, `plugin-host`, and `storage*` adapters).
-- Scripts: [scripts](./scripts/README.md) — Toolchain parity check (`check-sbx-env.ts`) verifying `bun` and `beads` versions across `mise.toml`, `package.json`, and `.sbx/kit/spec.yaml`.
+- Scripts: [scripts](./scripts/README.md) — Toolchain parity check (`check-sbx-env.ts`) verifying `bun` and `beads` versions across `.mise/config.toml`, `package.json`, and `.sbx/kit/spec.yaml`.
 - Tools: [tools](./tools/README.md) — CI/pre-commit quality gates, dependency graph checks, ESLint disable ceiling ratchets, API baseline checks, hooks, and refactoring utilities.
 
 ## Global Invariants

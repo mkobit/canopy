@@ -10,7 +10,7 @@ function checkToolchainParity(): boolean {
     packageManager?: string;
     engines?: Readonly<{ bun?: string }>;
   }>;
-  const miseFile = 'mise.toml';
+  const miseFile = '.mise/config.toml';
   const packageFile = 'package.json';
 
   if (!existsSync(miseFile) || !existsSync(packageFile) || !existsSync(kitSpecFile)) {

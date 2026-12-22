@@ -20,7 +20,7 @@ This directory contains CLI release audits, CI and pre-commit quality gates, dep
 - `[run-lint.ts]` Runs `lint-workspaces.ts` in parallel with all fast static lint/guard checks (`check:commands`, `check:versions`, `check:typespec-codegen`, `check:api-compatibility`, `check:unused`, `check:eslint-disable-ceiling`, `check:dependency-graph`, `check:plugin-artifacts`, `check:preview2-shim-leak`, `check:built-package-exports`, `check:ci-tooling`).
 - `[typecheck-workspaces.ts]` Runs `typecheck` across all workspaces with a `typecheck` script in parallel with bounded concurrency (`CANOPY_TYPECHECK_CONCURRENCY`).
 - `[typespec-codegen.ts]` Deterministic TypeSpec `canopy.v0` compiler CLI (`--check`) generating `@canopy/graph-access` contracts and unified `@canopy/plugin-host` WIT/baseline artifacts.
-- `[verify-versions.ts]` Verifies `engines.bun` vs `mise.toml` and dependency version uniformity across manifests.
+- `[verify-versions.ts]` Verifies `engines.bun` vs `.mise/config.toml` and dependency version uniformity across manifests.
 - Subdirectories:
   - [hooks](./hooks/README.md) — `PostToolUse` Bun hook for formatting and linting.
   - [lib](./lib/README.md) — Reusable TypeScript utilities for TypeSpec codegen, API compatibility, Beads audits, import boundaries, and AST refactoring.
