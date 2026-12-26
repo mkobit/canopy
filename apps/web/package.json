@@ -42,8 +42,8 @@
   "devDependencies": {
     "@bytecodealliance/jco": "^1.42.0",
     "@happy-dom/global-registrator": "^21.0.4",
-    "@storybook/react": "^10.6.7",
-    "@storybook/react-vite": "^10.6.7",
+    "@storybook/react": "^10.6.9",
+    "@storybook/react-vite": "^10.6.9",
     "@tailwindcss/postcss": "^4.3.5",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
@@ -54,7 +54,7 @@
     "fake-indexeddb": "^6.2.8",
     "happy-dom": "^21.0.3",
     "postcss": "^8.5.33",
-    "storybook": "^10.6.7",
+    "storybook": "^10.6.9",
     "tailwindcss": "^4.2.2",
     "typescript": "6.0.3",
     "vite": "^8.4.0"
