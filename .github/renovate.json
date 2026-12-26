@@ -1,0 +1,131 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "enabledManagers": ["bun", "mise", "custom.regex"],
+  "automerge": false,
+  "platformAutomerge": false,
+  "assignees": ["mkobit"],
+  "labels": ["dependencies"],
+  "semanticCommits": "enabled",
+  "semanticCommitType": "build",
+  "semanticCommitScope": "deps",
+  "schedule": ["* * * * 1"],
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 0,
+  "minimumReleaseAge": "21 days",
+  "minimumReleaseAgeBehaviour": "timestamp-required",
+  "internalChecksFilter": "strict",
+  "rangeStrategy": "bump",
+  "vulnerabilityAlerts": {
+    "enabled": false
+  },
+  "customManagers": [
+    {
+      "description": "The sandbox kit repeats the bun and beads versions from .mise/config.toml.",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.sbx/kit/spec\\.yaml$/"],
+      "matchStrings": ["mise use -g (?<depName>bun)@(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "oven-sh/bun",
+      "extractVersionTemplate": "^bun-v(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.sbx/kit/spec\\.yaml$/"],
+      "matchStrings": [
+        "github:(?<depName>gastownhall/beads)@(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"
+      ],
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v?(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.sbx/kit/spec\\.yaml$/"],
+      "matchStrings": ["MISE_VERSION=(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)"],
+      "depNameTemplate": "jdx/mise",
+      "datasourceTemplate": "github-releases"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "One group, because zod and uuid are in both dependencies and devDependencies and must keep one version.",
+      "matchManagers": ["bun"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "bun packages"
+    },
+    {
+      "matchManagers": ["bun"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchPackageNames": ["typescript", "tsx", "bun-types", "@types/node"],
+      "groupName": "typescript"
+    },
+    {
+      "matchManagers": ["bun"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchPackageNames": [
+        "eslint*",
+        "@eslint/*",
+        "@stylistic/*",
+        "@typescript-eslint/*",
+        "typescript-eslint"
+      ],
+      "groupName": "eslint"
+    },
+    {
+      "matchManagers": ["bun"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchPackageNames": ["react", "react-*", "@types/react*"],
+      "groupName": "react"
+    },
+    {
+      "matchManagers": ["bun"],
+      "matchPackageNames": ["storybook", "@storybook/*"],
+      "groupName": "storybook"
+    },
+    {
+      "matchManagers": ["bun"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchPackageNames": ["tailwind*", "@tailwindcss/*"],
+      "groupName": "tailwind"
+    },
+    {
+      "matchManagers": ["bun"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchPackageNames": ["vite*", "@vitejs/*"],
+      "groupName": "vite"
+    },
+    {
+      "matchManagers": ["bun"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchPackageNames": ["effect", "@effect/*"],
+      "groupName": "effect"
+    },
+    {
+      "description": "typescript-eslint does not support the next TypeScript major version.",
+      "matchManagers": ["bun"],
+      "matchPackageNames": ["typescript"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "check:sbx-env and check:versions require the same bun version in package.json, .mise/config.toml, and the sandbox kit.",
+      "matchDepNames": ["bun"],
+      "matchFileNames": ["package.json", ".mise/config.toml", ".sbx/kit/spec.yaml"],
+      "groupName": "bun runtime",
+      "minimumGroupSize": 3
+    },
+    {
+      "description": "check:sbx-env requires the same beads version in .mise/config.toml and the sandbox kit.",
+      "matchDepNames": ["github:gastownhall/beads", "gastownhall/beads"],
+      "groupName": "beads",
+      "minimumGroupSize": 2
+    },
+    {
+      "description": "Docker Sandbox CLI: owner exception, 2 days and daily. Open PRs for other packages must not block it.",
+      "matchFileNames": [".mise/config.sbx.toml"],
+      "minimumReleaseAge": "2 days",
+      "schedule": ["at any time"],
+      "prConcurrentLimit": 0,
+      "branchConcurrentLimit": 0
+    }
+  ]
+}
