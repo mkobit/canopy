@@ -29,7 +29,7 @@ setup:
       description: "Install mise into /usr/local/bin and configure profile"
     - command: "mise settings set paranoid false && mise settings set yes true && mise use -g bun@1.4.4 && mise use -g github:gastownhall/beads@1.4.2"
       user: "1000"
-      description: "Install bun 1.4.4 and beads 1.4.2 for agent"
+      description: "Install bun and beads for agent"
   startup:
     - command:
         - sh
