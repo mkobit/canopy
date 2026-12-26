@@ -120,10 +120,12 @@
       "minimumGroupSize": 2
     },
     {
-      "description": "Docker Sandbox CLI: owner exception, 2 days and daily.",
+      "description": "Docker Sandbox CLI: owner exception, 2 days and daily. Open PRs for other packages must not block it.",
       "matchFileNames": [".mise/config.sbx.toml"],
       "minimumReleaseAge": "2 days",
-      "schedule": ["at any time"]
+      "schedule": ["at any time"],
+      "prConcurrentLimit": 0,
+      "branchConcurrentLimit": 0
     }
   ]
 }
