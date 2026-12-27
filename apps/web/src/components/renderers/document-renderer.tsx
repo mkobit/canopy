@@ -1,4 +1,4 @@
-import React from 'react';
+import type React from 'react';
 import type { Graph, Node } from '@canopy/graph';
 import { BlockRenderer } from './block-renderer';
 

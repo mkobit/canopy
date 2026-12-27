@@ -1,4 +1,4 @@
-import React from 'react';
+import type React from 'react';
 import type { PropertyValue, PropertyValueKind, ScalarValue } from '@canopy/graph';
 import { asInstant, asPlainDate, asNodeId, asGraphId } from '@canopy/graph';
 import { cn } from '../../utils/cn';

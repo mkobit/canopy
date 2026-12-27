@@ -1,4 +1,4 @@
-import React from 'react';
+import type React from 'react';
 import type { Node } from '@canopy/graph';
 import { reduce } from 'remeda';
 

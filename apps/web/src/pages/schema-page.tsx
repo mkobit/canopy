@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import type React from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { asNodeId, RESTRICTED_NAMESPACE_KINDS } from '@canopy/graph';
 import { BEADS_BUNDLE_ID, BEADS_IDS, installBeadsBundle } from '@canopy/graph-access';
