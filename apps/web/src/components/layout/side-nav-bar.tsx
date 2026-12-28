@@ -1,4 +1,4 @@
-import React from 'react';
+import type React from 'react';
 import { NavLink } from 'react-router-dom';
 import { SYSTEM_IDS } from '@canopy/graph';
 import type { GraphId } from '@canopy/graph';

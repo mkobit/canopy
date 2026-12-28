@@ -8,7 +8,8 @@
 /* eslint-disable unicorn/no-useless-else -- Clear flow control */
 /* eslint-disable functional/no-throw-statements -- Safe boundary checking */
 
-import React, { createContext, useContext, useState, useMemo } from 'react';
+import type React from 'react';
+import { createContext, useContext, useState, useMemo } from 'react';
 import { z } from 'zod';
 import { useGraph } from './graph-context';
 import { useStorage } from './storage-context';

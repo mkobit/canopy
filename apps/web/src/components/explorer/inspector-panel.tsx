@@ -1,4 +1,4 @@
-import React from 'react';
+import type React from 'react';
 import { useGraph } from '../../context/graph-context';
 
 export interface InspectorNodeData {

@@ -1,4 +1,4 @@
-import React from 'react';
+import type React from 'react';
 import type { Edge, Node } from '@canopy/graph';
 
 export type GraphNode = Readonly<

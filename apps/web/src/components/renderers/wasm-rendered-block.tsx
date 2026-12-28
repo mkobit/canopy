@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import type React from 'react';
+import { useEffect, useState } from 'react';
 import type { Graph, Node, NodeId } from '@canopy/graph';
 import { SanitizedHtmlRenderer } from './sanitized-html-renderer';
 import { executeWasmRender, type WasmRenderErrorKind } from './execute-wasm-render';
