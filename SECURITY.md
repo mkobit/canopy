@@ -22,7 +22,8 @@ Canopy treats third-party plugins, foreign shared graphs, and untrusted inputs a
 ## Supply-chain and dependency controls
 
 - `bunfig.toml` sets `ignoreScripts = true` and `minimumReleaseAge = 172800` (48 hours) to block lifecycle scripts and newly published packages; do not bypass `minimumReleaseAge`.
-- `.github/dependabot.yml` enforces a 14-day cooldown on dependency updates.
+- `.github/dependabot.yml` enforces a 21-day cooldown on GitHub Actions updates.
+- `.github/renovate.json` enforces a 21-day cooldown on bun and mise updates, and a 2-day cooldown on the Docker Sandbox CLI. A person merges every update PR. See [Dependency updates](.github/renovate.md).
 - `.github/workflows/codeql.yml` runs CodeQL static analysis for JavaScript and TypeScript on pushes to `main` and pull requests.
 - `.github/workflows/security-audit.yml` runs `bun audit --audit-level=high` on pushes to `main`, pull requests, and weekly schedules.
 

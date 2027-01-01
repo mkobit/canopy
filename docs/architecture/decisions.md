@@ -7,6 +7,14 @@ Each entry states the decision, why, and where the full reasoning lives.
 Full design proposals still live in `design/` (dated, one file per proposal).
 This log complements those files — it's where decisions made _during_ implementation of an approved design get recorded, so they don't only live in a PR description or an agent's private memory.
 
+## 2026-12-25 — Moved bun and mise updates from Dependabot to Renovate (canopy-fosd)
+
+Dependabot does not update `.mise/config.toml` or the versions in `.sbx/kit`, so the sandbox kit and `package.json` had to be changed by hand to keep `check:sbx-env` green.
+Decision — Renovate updates bun packages, bun, beads, and the Docker Sandbox CLI; Dependabot keeps GitHub Actions only, so the Renovate App needs no Workflows permission.
+The cooldown is 21 days, or 2 days for the Docker Sandbox CLI, and a person merges every update PR.
+This replaces the 14-day cooldown and the `typescript` major `ignore` rule in `.github/dependabot.yml` from canopy-ckd; the same `typescript` rule is now in `.github/renovate.json`.
+See [Dependency updates](../../.github/renovate.md).
+
 ## 2026-08-30 — Performance-critical carve-out for incremental-projection.ts and indexes.ts (canopy-v9o.1.2)
 
 `packages/graph/src/incremental-projection.ts` (78 directives) and `packages/graph/src/indexes.ts` (77 directives) held 155 of the remaining `eslint-disable` directives, mostly `functional/immutable-data` and `functional/no-loop-statements`.
