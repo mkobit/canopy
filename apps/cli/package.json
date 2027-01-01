@@ -15,8 +15,8 @@
   "dependencies": {
     "@canopy/graph": "workspace:*",
     "@canopy/graph-access": "workspace:*",
-    "@effect/platform-node": "4.1.7",
-    "effect": "4.1.7"
+    "@effect/platform-node": "4.2.1",
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@canopy/server": "workspace:*",
